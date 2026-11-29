@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
-# Authenticated OWASP ZAP scan of DocVault, as deployed by deploy.sh.
+# Authenticated OWASP ZAP scan of DocVault, as deployed by deploy.sh, then
+# an access control test that replays alice's URLs as other users.
 # CI and local runs use this same script.
 #
 # Usage: scripts/ci/dast.sh
 #   Needs SEED_PASSWORD in the environment (the test users' password).
 #   Reports go to reports/zap/ (ignored by Git).
 #
-# Blocking condition: any High risk alert (see docs/security-policy.md).
+# Blocking conditions: any High risk alert (see docs/security-policy.md), and
+# any access control finding: a URL that bob, the auditor or an anonymous
+# visitor can open although the role and sharing rules forbid it.
 set -euo pipefail
 
 ZAP_IMAGE="zaproxy/zap-stable:2.17.0@sha256:9624669db72f54d86c4b46a7064518bd9bf79d8c61a4c31befa9923489f328af"
@@ -62,17 +65,33 @@ docker run --rm \
   zap.sh -cmd -autorun /zap/wrk/plan.yaml || zap_status=$?
 
 mkdir -p "$REPORT_DIR"
-cp "$work_dir"/zap-report.* "$REPORT_DIR/" 2>/dev/null || true
+rm -f "$REPORT_DIR"/zap-report.* "$REPORT_DIR/zap-urls.txt" "$REPORT_DIR/authz-report.json"
+cp "$work_dir"/zap-report.* "$work_dir/zap-urls.txt" "$REPORT_DIR/" 2>/dev/null || true
+gate_status=0
 if [ ! -f "$REPORT_DIR/zap-report.json" ]; then
   echo "ZAP did not produce a report (exit status $zap_status)." >&2
-  exit 1
-fi
+  gate_status=1
 # The plan sets failOnError, so status 1 means the scan itself failed, for
 # example because sign-in did not work. Status 2 only flags plan warnings.
-if [ "$zap_status" -eq 1 ]; then
+elif [ "$zap_status" -eq 1 ]; then
   echo "ZAP reported a plan error; the results may be incomplete." >&2
-  exit 1
+  gate_status=1
+else
+  echo "==> Reports in $REPORT_DIR"
+  python3 "$REPO_ROOT/scripts/ci/zap_gate.py" "$REPORT_DIR/zap-report.json" || gate_status=$?
 fi
 
-echo "==> Reports in $REPORT_DIR"
-python3 "$REPO_ROOT/scripts/ci/zap_gate.py" "$REPORT_DIR/zap-report.json"
+# ZAP scans as alice only, so it cannot see one user reaching another's
+# documents (F01). This test signs in as alice, bob and the auditor, and
+# replays every URL alice can open, including the ones ZAP found, as the
+# others and anonymously. It runs even if the ZAP gate failed, so both
+# results are shown.
+echo "==> Access control: replaying alice's URLs as bob, the auditor and anonymously"
+authz_status=0
+python3 "$REPO_ROOT/scripts/ci/authz_check.py" --base-url "$TARGET" \
+  --urls "$REPORT_DIR/zap-urls.txt" --report "$REPORT_DIR/authz-report.json" || authz_status=$?
+
+if [ "$gate_status" -ne 0 ] || [ "$authz_status" -ne 0 ]; then
+  echo "DAST failed: ZAP gate status $gate_status, access control test status $authz_status." >&2
+  exit 1
+fi

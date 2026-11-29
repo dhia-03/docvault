@@ -123,7 +123,10 @@ jobs:
           python -m pip install -r backend/requirements-dev.txt "$(grep '^itsdangerous==' backend/requirements.txt)"
           python scripts/security/app_detection_demo.py --base-url http://127.0.0.1:18000 \
             --logs "$HOME/.cache/docvault/bin/kubectl-v1.37.0 --context kind-docvault -n docvault logs deploy/docvault -c app"
-      - name: Authenticated ZAP scan
+      # ZAP scans as alice; dast.sh then replays alice's URLs as bob, the
+      # auditor and anonymously (scripts/ci/authz_check.py), which is how
+      # broken access control between users, such as F01, is caught.
+      - name: Authenticated ZAP scan and access control test
         run: bash scripts/ci/dast.sh
       # Runtime detection: Falco, installed by deploy.sh, must catch a shell,
       # an unexpected program and sensitive file reads in the DocVault pods.
