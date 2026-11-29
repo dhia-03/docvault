@@ -54,14 +54,22 @@ La détection a deux couches. L'application écrit ses événements de sécurit�
 
 Le plan de réponse a sept playbooks, chacun avec des commandes réelles, les preuves à garder avant d'agir, et la vérification finale. Nous l'avons exercé sur deux scénarios. P1 : un cookie forgé est détecté en 0,15 seconde ; un cookie volé est contenu en déconnectant un seul utilisateur, puis nous traitons la clé comme exposée et la changeons. P2 : un shell dans le conteneur est détecté par Falco en 0,2 seconde, et le pod est isolé sans détruire les preuves. Soyons honnêtes sur ces temps : ce sont ceux d'un script, pas d'une équipe. Les exercices ont corrigé deux points du plan, notamment qu'après un redémarrage il faut attendre la fin de l'ancien pod.
 
-## 14. Ce que nos contrôles ne prouvent pas
+## 14. Après v1-secure : huit ajouts
 
-Le rapport consacre un chapitre entier à ce que nos contrôles ne prouvent pas. Les principaux : F01 n'est visible d'aucun scanner ; ZAP ne teste qu'avec un compte, donc pas l'accès d'un utilisateur aux données d'un autre ; il n'y a pas de HTTPS en local ; les tests tournent sur SQLite ; la purge laisse les anciens commits accessibles par les références de pull request jusqu'à une demande au support GitHub ; et l'absence de registre d'images nous a obligés à deux exceptions Checkov, documentées.
+Après le tag v1-secure, nous avons ajouté huit améliorations qui répondent aux limites que nous avions nous-mêmes écrites. Côté analyse : des règles Semgrep propres à DocVault, qui retrouvent exactement les sept emplacements plantés de F01, F03 et F04, et un passage du pipeline chaque nuit. Côté tests dynamiques : un test qui rejoue chaque page d'alice en tant que bob, auditeur et anonyme, et qui trouve enfin F01 automatiquement. Côté identité : la double authentification pour les administrateurs. Côté chaîne d'approvisionnement : l'image est signée à chaque déploiement, avec son SBOM, et Kyverno refuse toute image non signée, ce qui ferme les exceptions E1 et E2. Enfin HTTPS dans le cluster, un tableau de bord Grafana qui réunit les deux couches d'alertes, et un script qui fait toute cette démonstration en une commande. Précision honnête : les règles et le test d'accès ont été écrits une fois les failles connues.
 
-## 15. Usage de l'IA, déclaré
+## 15. Quand un contrôle en affaiblit un autre
+
+Tester les ajouts ensemble a révélé deux problèmes que nous n'aurions pas vus un par un. Le premier : notre verrouillage des connexions, la correction O2, a affaibli le DAST sans que rien ne le signale. Les attaques de ZAP sur le formulaire de connexion verrouillaient alice, son propre compte ; ZAP ne pouvait plus se reconnecter, s'arrêtait et jetait ses résultats, tout en annonçant un succès. Le contrôle « aucune alerte High » passait donc sur un rapport incomplet. Maintenant, le script se connecte avant le scan et donne la session à ZAP, qui ne connaît plus le mot de passe, et le contrôle échoue si ZAP n'a atteint aucune page de document. Résultat : 41 URL trouvées au lieu de 7. Le second : une vraie faille de déni de service, trouvée parce que ZAP faisait tomber l'application. Douze connexions erronées simultanées suffisaient à dépasser la mémoire autorisée. La leçon : il faut vérifier qu'un contrôle a vraiment tourné, pas seulement qu'il est vert.
+
+## 16. Ce que nos contrôles ne prouvent pas
+
+Le rapport consacre un chapitre entier à ce que nos contrôles ne prouvent pas, même après les ajouts. Les règles Semgrep et le test d'accès ont été écrits une fois F01 connue : ils empêchent son retour, ils ne prouvent pas que nous l'aurions trouvée. HTTPS n'existe que dans le cluster de test, avec une autorité créée à chaque déploiement. Les tests tournent sur SQLite. La purge laisse les anciens commits accessibles par les références de pull request jusqu'à une demande au support GitHub. La signature prouve que l'image vient du déploiement, pas qui l'a construite. Et le tableau de bord montre les alertes, mais ne prévient personne.
+
+## 17. Usage de l'IA, déclaré
 
 Le cahier des charges demande de déclarer tout usage de l'IA. Nous avons utilisé Claude Code, avec le modèle Claude Opus 5.5, et des sous-agents pour certaines parties comme Falco, le plan de réponse et le premier jet du rapport. Chaque production est déclarée dans ai-usage.md, avec ce qui a été vérifié. Aucun résultat n'est repris sans avoir été rejoué : tests, CI, exécution sur un vrai cluster. [Compléter selon l'usage réel de chaque membre, en cohérence avec les fiches Annexe B.]
 
-## 16. Ce que nous retenons
+## 18. Ce que nous retenons
 
-Trois choses à retenir. Chaque couche voit des choses différentes : aucun outil seul n'aurait trouvé les sept failles. Ce qui compte, c'est de pouvoir dire précisément ce que chaque contrôle prouve, et ce qu'il ne prouve pas. Et pour un secret exposé, l'ordre est toujours le même : révoquer d'abord, purger ensuite. Merci, nous répondons à vos questions.
+Quatre choses à retenir. Chaque couche voit des choses différentes : aucun outil seul n'aurait trouvé les sept failles. Ce qui compte, c'est de pouvoir dire précisément ce que chaque contrôle prouve, et ce qu'il ne prouve pas. Pour un secret exposé, l'ordre est toujours le même : révoquer d'abord, purger ensuite. Et un contrôle vert ne suffit pas : il faut vérifier qu'il a vraiment tourné, comme notre scan ZAP nous l'a appris. Merci, nous répondons à vos questions.
