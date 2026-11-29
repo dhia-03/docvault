@@ -1,0 +1,14 @@
+rules:
+  - id: docvault-jinja-safe-filter
+    languages: [generic]
+    severity: ERROR
+    paths:
+      include: ["*.html"]
+    message: >-
+      The |safe filter turns off Jinja's output escaping, so user input in this
+      value can run as script in the page (F03). Remove it.
+    metadata:
+      cwe: "CWE-79: Improper Neutralization of Input During Web Page Generation"
+      owasp: "A05:2025 Injection"
+      docvault-flaw: F03
+    pattern-regex: \{\{[^}]*\|\s*safe\b[^}]*\}\}

@@ -4,6 +4,13 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Nightly: re-scan main even when nothing changed, because new
+  # vulnerabilities are published every day for code that did not change.
+  # GitHub e-mails the repository owner when a scheduled run fails.
+  schedule:
+    - cron: "17 2 * * *"
+  # Lets the team start a run by hand from the Actions tab.
+  workflow_dispatch:
 
 permissions:
   contents: read

@@ -53,14 +53,23 @@ scan_gitleaks() {
 }
 
 scan_semgrep() {
+  # DocVault's own rules (scripts/ci/semgrep/) cover flaws the public packs
+  # missed. Their tests run first, so a broken rule cannot pass silently.
+  echo "==> Semgrep: DocVault rule tests"
+  "${RUN[@]}" --network none "$SEMGREP_IMAGE" \
+    semgrep --test --metrics off --disable-version-check /repo/scripts/ci/semgrep
+
   echo "==> Semgrep: source code"
   # docs/evidence holds saved scan logs and reports, not code. Scanning them
-  # is slow and made a rule time out.
+  # is slow and made a rule time out. scripts/ci/semgrep holds the rules'
+  # test files, which are vulnerable on purpose.
   "${RUN[@]}" "$SEMGREP_IMAGE" \
     semgrep scan \
     --config p/default \
     --config p/owasp-top-ten \
+    --config /repo/scripts/ci/semgrep \
     --exclude docs/evidence \
+    --exclude scripts/ci/semgrep \
     --severity ERROR \
     --error \
     --metrics off \
