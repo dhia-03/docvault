@@ -19,9 +19,6 @@ kind: Deployment
 metadata:
   name: docvault
   namespace: docvault
-  annotations:
-    checkov.io/skip1: CKV_K8S_15=Exception E1 in docs/security-policy.md. Images are loaded into the cluster by deploy.sh, with no registry to pull from.
-    checkov.io/skip2: CKV_K8S_43=Exception E2 in docs/security-policy.md. The app image is built locally for each run, so it has no registry digest.
 spec:
   replicas: 1
   selector:
@@ -42,8 +39,9 @@ spec:
           type: RuntimeDefault
       initContainers:
         - name: prepare
-          image: docvault-app:dev
-          imagePullPolicy: IfNotPresent
+          # Same image as the app container; see the comment there.
+          image: docvault-registry:5000/docvault-app@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          imagePullPolicy: Always
           command: ["sh", "-c", "python -m app.wait_for_db && alembic upgrade head && python -m app.seed"]
           env:
             - name: DATABASE_URL
@@ -72,9 +70,16 @@ spec:
               mountPath: /tmp
       containers:
         - name: app
-          # Built locally and loaded into the cluster; see deploy/README.md.
-          image: docvault-app:dev
-          imagePullPolicy: IfNotPresent
+          # Built for each deploy, so its digest is only known then: the zeros
+          # are a placeholder. scripts/ci/deploy.sh pushes the image to the
+          # cluster's local registry, signs it, and applies this manifest with
+          # the real digest and that registry's name. Applied as is, the pod
+          # cannot start, so an unsigned or unknown image never runs by
+          # mistake. Always: the node checks the registry on each start, and
+          # Kyverno only admits the image if this deploy signed it
+          # (deploy/kyverno/supply-chain.yaml).
+          image: docvault-registry:5000/docvault-app@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          imagePullPolicy: Always
           command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
           ports:
             - containerPort: 8000

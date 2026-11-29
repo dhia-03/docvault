@@ -81,8 +81,10 @@ jobs:
       - name: Run tests
         run: python -m pytest backend/tests -q
 
-  # Deploys to a throwaway kind cluster on the runner, then runs an
-  # authenticated ZAP scan against it and the Falco runtime detection demo.
+  # Deploys to a throwaway kind cluster on the runner (with its local
+  # registry, the SBOM and a per-deploy image signature that Kyverno checks),
+  # then runs an authenticated ZAP scan against it and the Falco runtime
+  # detection demo.
   # They run in one job because the cluster only exists on this runner. The job does not wait for the static
   # checks: the environment is isolated and deleted with the runner, so the
   # vulnerable baseline can still be tested dynamically. Merging into main
@@ -143,5 +145,15 @@ jobs:
         with:
           name: falco-alerts
           path: reports/falco/
+          if-no-files-found: ignore
+          retention-days: 90
+      # The SPDX SBOM of the image that was deployed and scanned, written by
+      # deploy.sh. Its file name and content carry the image digest.
+      - name: Keep the SBOM
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: sbom
+          path: reports/sbom/
           if-no-files-found: ignore
           retention-days: 90
