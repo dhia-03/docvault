@@ -12,6 +12,14 @@
 # with host paths (/proc, /sys/kernel, the containerd socket) mounted, which
 # these policies rightly refuse for workloads. Nothing else runs in that
 # namespace (deploy/falco/, installed by scripts/ci/deploy.sh).
+# The log-collector namespace is excluded from disallow-service-account-token
+# only, and from nothing else: the security dashboard's collector (Grafana
+# Alloy, deploy/monitoring/20-alloy.yaml) reads pod logs through the
+# Kubernetes API, with a token that RBAC limits to listing pods and reading
+# their logs in the docvault and falco namespaces. Reading the node's log
+# files instead would need root and host paths, which would mean excluding it
+# from every policy, as Falco is. Nothing else runs in that namespace. The
+# dashboard's other namespace, monitoring, is not excluded at all.
 apiVersion: kyverno.io/v1
 kind: ClusterPolicy
 metadata:
@@ -129,7 +137,7 @@ spec:
       exclude:
         any:
           - resources:
-              namespaces: ["kube-system", "kyverno", "local-path-storage", "falco"]
+              namespaces: ["kube-system", "kyverno", "local-path-storage", "falco", "log-collector"]
       validate:
         failureAction: Enforce
         message: Pods must set automountServiceAccountToken to false.

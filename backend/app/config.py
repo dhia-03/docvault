@@ -47,9 +47,10 @@ def signing_key() -> str:
 DATABASE_URL = database_url()
 STORAGE_DIR = os.environ.get("STORAGE_DIR", "/data/documents")
 
-# The session cookie is only sent over HTTPS unless this is "false". Local
-# Compose, the kind test cluster and the tests use plain HTTP, so they turn it
-# off explicitly; any deployment behind HTTPS keeps the default.
+# The session cookie is only sent over HTTPS unless this is "false". Docker
+# Compose (local development) and the tests use plain HTTP, so they turn it
+# off explicitly. The kind cluster serves HTTPS and keeps the default, like
+# any deployment behind HTTPS.
 SESSION_COOKIE_SECURE = os.environ.get("SESSION_COOKIE_SECURE", "true").lower() != "false"
 
 # O3 fix: the largest file one upload may carry, and the total each user may

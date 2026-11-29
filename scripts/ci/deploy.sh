@@ -6,20 +6,29 @@
 #   up    create the cluster and its local registry if needed, build the
 #         app image, push it to the registry, write its SBOM to reports/sbom/,
 #         sign it and the SBOM with a key pair made for this deploy, copy the
-#         pinned PostgreSQL image to the registry, install Kyverno and its
-#         policies, install Falco and the DocVault detection rules, check that
-#         a non-compliant pod and an unsigned image are rejected, deploy by
-#         digest, check the network policies, check that the app answers and
-#         that a test user can sign in, then check that Falco raised no
-#         DocVault alert during all of that.
+#         pinned PostgreSQL image to the registry, make a certificate
+#         authority and the HTTPS certificates for this deploy, install
+#         Kyverno and its policies, install Falco and the DocVault detection
+#         rules, install the security dashboard (if DEPLOY_DASHBOARD=1), check
+#         that a non-compliant pod and an unsigned image are rejected, deploy
+#         by digest, check the network policies, check that the app answers
+#         over verified HTTPS only and that a test user gets a Secure session
+#         cookie, then check that Falco raised no DocVault alert during all
+#         of that.
 #         Needs POSTGRES_PASSWORD, SEED_PASSWORD and SECRET_KEY in the
 #         environment.
-#         The app is then reachable on http://127.0.0.1:$APP_TEST_PORT only.
+#         The app is then reachable on https://127.0.0.1:$APP_TEST_PORT only,
+#         with the certificate authority in $STATE_DIR/ca.crt (printed), and
+#         the dashboard on https://127.0.0.1:$DASHBOARD_PORT.
 #   logs  print pod status, events and logs, for debugging a failed deploy
-#   down  delete the cluster and its registry
+#   down  delete the cluster, its registry and its state directory
 #
 # KIND_CLUSTER names the cluster (default docvault), so a second cluster, on
-# another APP_TEST_PORT and REGISTRY_PORT, can run next to the first one.
+# another APP_TEST_PORT, DASHBOARD_PORT and REGISTRY_PORT, can run next to
+# the first one.
+# DEPLOY_DASHBOARD=1 (the default) installs the security dashboard: Loki,
+# Grafana Alloy and Grafana (deploy/monitoring/). CI sets 0, because it adds
+# about 600 MB of images and a few minutes, and CI checks the alerts directly.
 set -euo pipefail
 
 CLUSTER="${KIND_CLUSTER:-docvault}"
@@ -28,6 +37,17 @@ APP_IMAGE="docvault-app:dev" # Local tag of the build, on the host only.
 APP_REPO="docvault-app"
 APP_TEST_PORT="${APP_TEST_PORT:-18000}"
 NODE_PORT=30080 # Must match deploy/test/access.yaml.
+DEPLOY_DASHBOARD="${DEPLOY_DASHBOARD:-1}"
+DASHBOARD_PORT="${DASHBOARD_PORT:-13000}"
+DASHBOARD_NODE_PORT=30300 # Must match deploy/test/dashboard-access.yaml.
+MONITORING_NAMESPACE="monitoring"
+COLLECTOR_NAMESPACE="log-collector"
+# What the host keeps about a cluster while it exists: the certificate of
+# this deploy's certificate authority, which dast.sh and the demos trust,
+# and the dashboard's admin password. `down` deletes it.
+STATE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/docvault/clusters/$CLUSTER"
+CA_CERT="$STATE_DIR/ca.crt"
+DASHBOARD_PASSWORD_FILE="$STATE_DIR/grafana-admin-password"
 
 # Each cluster gets its own local registry, a container on the kind Docker
 # network named after the cluster. The node and Kyverno reach it by that name
@@ -41,6 +61,9 @@ REGISTRY_PUSH="localhost:$REGISTRY_PORT"
 # and a placeholder app digest; see render_manifests().
 MANIFEST_REGISTRY="docvault-registry:5000"
 PLACEHOLDER_DIGEST="sha256:0000000000000000000000000000000000000000000000000000000000000000"
+# Days the deploy's certificate authority and certificates are valid. Each
+# `up` makes new ones; a cluster kept longer needs another `up`.
+CERT_DAYS=30
 
 # Pinned tools, verified against the checksums published with each release.
 KIND_VERSION="v0.33.0"
@@ -163,10 +186,17 @@ up() {
       echo "Cluster '$CLUSTER' was created before the local registry existed: run '$0 down' first." >&2
       exit 1
     fi
+    if [ "$DEPLOY_DASHBOARD" = "1" ] \
+      && [ -z "$(docker port "$CLUSTER-control-plane" "$DASHBOARD_NODE_PORT/tcp" 2>/dev/null)" ]; then
+      echo "Cluster '$CLUSTER' was created before the dashboard's port mapping existed: run '$0 down' first." >&2
+      exit 1
+    fi
   else
     echo "==> Creating kind cluster '$CLUSTER'"
-    # Map the test node port to the host's loopback interface only. The
-    # containerd patch makes the node read per-registry settings from
+    # Map the app's and the dashboard's test node ports to the host's
+    # loopback interface only. Port mappings can only be set when the cluster
+    # is created, so the dashboard's is made even when it is not installed.
+    # The containerd patch makes the node read per-registry settings from
     # /etc/containerd/certs.d, where start_registry() tells it how to reach
     # the local registry.
     "$KIND" create cluster --name "$CLUSTER" --image "$NODE_IMAGE" --wait 120s --config - <<KIND
@@ -181,6 +211,9 @@ nodes:
     extraPortMappings:
       - containerPort: $NODE_PORT
         hostPort: $APP_TEST_PORT
+        listenAddress: 127.0.0.1
+      - containerPort: $DASHBOARD_NODE_PORT
+        hostPort: $DASHBOARD_PORT
         listenAddress: 127.0.0.1
 KIND
   fi
@@ -198,6 +231,8 @@ KIND
   printf '%s' "$SEED_PASSWORD" > "$secret_dir/SEED_PASSWORD"
   printf '%s' "$SECRET_KEY" > "$secret_dir/SECRET_KEY"
 
+  make_certificates "$work_dir/tls"
+
   local falco_manifest="$work_dir/falco.yaml"
   render_falco "$falco_manifest" "$work_dir/helm"
 
@@ -211,8 +246,13 @@ KIND
   app_digest="$("$CRANE" digest "$REGISTRY_PUSH/$APP_REPO:dev")"
   echo "    $REGISTRY_HOST/$APP_REPO@$app_digest"
   sign_app_image "$app_digest" "$work_dir/cosign"
-  mirror_images "$work_dir"
-  render_manifests "$work_dir/rendered" "$app_digest" "$work_dir/cosign/cosign.pub"
+  local mirrored=("$REPO_ROOT"/deploy/k8s/*.yaml)
+  if [ "$DEPLOY_DASHBOARD" = "1" ]; then
+    mirrored+=("$REPO_ROOT"/deploy/monitoring/*.yaml)
+  fi
+  mirror_images "$work_dir" "${mirrored[@]}"
+  render_manifests "$work_dir/rendered" "$app_digest" "$work_dir/cosign/cosign.pub" \
+    "$(ca_fingerprint "$work_dir/tls/ca.crt")"
 
   # Kyverno's and Falco's images are pulled on the host and loaded into the
   # cluster, so the cluster does not download them itself: DNS inside the
@@ -242,12 +282,22 @@ KIND
   local falco_since
   falco_since="$(date -u -d '-1 second' +%Y-%m-%dT%H:%M:%SZ)"
 
-  echo "==> Deploying"
   "${KUBECTL[@]}" apply -f "$work_dir/rendered/k8s/00-namespace.yaml"
+  # Before the application too, so its first log lines are collected.
+  if [ "$DEPLOY_DASHBOARD" = "1" ]; then
+    install_dashboard "$work_dir/rendered/monitoring" "$work_dir/tls"
+  else
+    echo "==> Security dashboard not installed (DEPLOY_DASHBOARD=$DEPLOY_DASHBOARD)"
+  fi
+
+  echo "==> Deploying"
   check_admission
   check_signature "$app_digest"
   "${KUBECTL[@]}" -n "$NAMESPACE" create secret generic docvault-secrets \
     --from-file="$secret_dir" --dry-run=client -o yaml \
+    | "${KUBECTL[@]}" apply -f -
+  "${KUBECTL[@]}" -n "$NAMESPACE" create secret tls docvault-tls \
+    --cert="$work_dir/tls/app.crt" --key="$work_dir/tls/app.key" --dry-run=client -o yaml \
     | "${KUBECTL[@]}" apply -f -
   # Each build has its own digest, so applying the manifests rolls out a new
   # image by itself, and leaves the deployment alone when the image did not
@@ -328,19 +378,23 @@ sign_app_image() {
     | grep -E "^${digest/:/-}\.(sig|att)$" | paste -sd ' ')"
 }
 
-# Copies the images DocVault uses but does not build (PostgreSQL) into the
+# Copies the images DocVault uses but does not build (PostgreSQL, and the
+# dashboard's Loki, Alloy and Grafana) from the given manifests into the
 # local registry, keeping their pinned digest: the manifests name each as
-# docvault-registry:5000/<name>:<tag>@<digest>, for Docker Hub's official
-# <name> image. Only the multi-platform index and its linux/amd64 image are
-# copied; deploy/registry/config.yml explains why the registry accepts that.
+# docvault-registry:5000/<name>:<tag>@<digest>, for Docker Hub's image
+# <name> (an official image when <name> has no slash). Only the
+# multi-platform index and its linux/amd64 image are copied;
+# deploy/registry/config.yml explains why the registry accepts that.
 mirror_images() {
   local work_dir="$1" ref
+  shift
   while read -r ref; do
     [[ "$ref" == "$MANIFEST_REGISTRY/$APP_REPO@"* ]] && continue
     local path="${ref#"$MANIFEST_REGISTRY"/}"
     local name="${path%%[:@]*}" digest="${path#*@}" tag="${path%@*}"
     tag="${tag#*:}"
     local source="docker.io/library/$name" target="$REGISTRY_PUSH/$name"
+    if [[ "$name" == */* ]]; then source="docker.io/$name"; fi
     if "$CRANE" manifest "$target@$digest" >/dev/null 2>&1; then
       echo "==> $name:$tag@$digest: already in $REGISTRY_NAME"
       continue
@@ -351,7 +405,7 @@ mirror_images() {
     quietly "$CRANE" copy "$source@$platform_digest" "$target@$platform_digest"
     # crane checks that the index it fetches by digest matches that digest.
     # It is stored byte for byte, so the registry gives it the same digest.
-    index="$work_dir/$name-index.json"
+    index="$work_dir/${name//\//_}-index.json"
     "$CRANE" manifest "$source@$digest" > "$index"
     index_type="$(python3 -I -c 'import json, sys; print(json.load(sys.stdin)["mediaType"])' < "$index")"
     local reference
@@ -364,20 +418,28 @@ mirror_images() {
       exit 1
     fi
     echo "    same digest in $REGISTRY_NAME"
-  done < <(images_in "$REPO_ROOT"/deploy/k8s/*.yaml)
+  done < <(images_in "$@")
 }
 
 # The committed manifests cannot know the digest of the next build, nor the
-# name of a registry that only exists with the cluster. Copies deploy/k8s/
-# and deploy/kyverno/ to a directory with the placeholders filled in: the
-# app's digest, the registry's name and the deploy's public key. Applying
-# that copy is the only way they are deployed.
+# name of a registry that only exists with the cluster, nor this deploy's
+# certificate authority. Copies deploy/k8s/, deploy/monitoring/ and
+# deploy/kyverno/ to a directory with the placeholders filled in: the app's
+# digest, the registry's name, the deploy's public key, the fingerprint of
+# its CA (a pod annotation, so a new certificate restarts the pods that
+# serve it) and the dashboard's address. Applying that copy is the only way
+# they are deployed.
 render_manifests() {
-  local out="$1" app_digest="$2" public_key="$3" file
-  mkdir -p "$out/k8s" "$out/kyverno"
-  for file in "$REPO_ROOT"/deploy/k8s/*.yaml; do
-    sed -e "s|$MANIFEST_REGISTRY/$APP_REPO@$PLACEHOLDER_DIGEST|$REGISTRY_HOST/$APP_REPO@$app_digest|g" \
-      -e "s|$MANIFEST_REGISTRY/|$REGISTRY_HOST/|g" "$file" > "$out/k8s/${file##*/}"
+  local out="$1" app_digest="$2" public_key="$3" ca_sha256="$4" file dir
+  mkdir -p "$out/k8s" "$out/monitoring" "$out/kyverno"
+  for dir in k8s monitoring; do
+    for file in "$REPO_ROOT/deploy/$dir"/*.yaml; do
+      sed -e "s|$MANIFEST_REGISTRY/$APP_REPO@$PLACEHOLDER_DIGEST|$REGISTRY_HOST/$APP_REPO@$app_digest|g" \
+        -e "s|$MANIFEST_REGISTRY/|$REGISTRY_HOST/|g" \
+        -e "s|DEPLOY_CA_FINGERPRINT|$ca_sha256|g" \
+        -e "s|DASHBOARD_ROOT_URL|https://127.0.0.1:$DASHBOARD_PORT/|g" \
+        "$file" > "$out/$dir/${file##*/}"
+    done
   done
   # The key replaces the DEPLOY_PUBLIC_KEY line, with the same indentation.
   for file in "$REPO_ROOT"/deploy/kyverno/*.yaml; do
@@ -391,18 +453,112 @@ render_manifests() {
           }
           { print }' > "$out/kyverno/${file##*/}"
   done
-  if grep -rqE "$PLACEHOLDER_DIGEST|^[[:space:]]*DEPLOY_PUBLIC_KEY$" "$out"; then
+  if grep -rqE "$PLACEHOLDER_DIGEST|^[[:space:]]*DEPLOY_PUBLIC_KEY$|DEPLOY_CA_FINGERPRINT|DASHBOARD_ROOT_URL" "$out"; then
     echo "A placeholder was left in the rendered manifests." >&2
     exit 1
   fi
-  # Everything the cluster runs for DocVault must come from the local
-  # registry, by digest.
+  # Everything the cluster runs for DocVault and its dashboard must come
+  # from the local registry, by digest.
   local unexpected
-  unexpected="$(images_in "$out"/k8s/*.yaml | grep -vE "^$REGISTRY_HOST/[^@]+@sha256:[0-9a-f]{64}$" || true)"
+  unexpected="$(images_in "$out"/k8s/*.yaml "$out"/monitoring/*.yaml \
+    | grep -vE "^$REGISTRY_HOST/[^@]+@sha256:[0-9a-f]{64}$" || true)"
   if [ -n "$unexpected" ]; then
     echo "The rendered manifests use unexpected images: $unexpected" >&2
     exit 1
   fi
+}
+
+# Makes this deploy's certificate authority and the HTTPS certificates it
+# signs, in $1: app.crt/app.key for DocVault and grafana.crt/grafana.key for
+# the dashboard. The CA's certificate is copied to $CA_CERT, which the smoke
+# test, dast.sh and the demos trust. Its private key stays in the temporary
+# directory and is deleted when the script ends, so once the certificates are
+# signed nobody can issue another one under this CA.
+#
+# The CA can also only vouch for 127.0.0.1 and in-cluster service names (its
+# name constraints), so trusting it cannot make any other site trusted. The
+# certificates name 127.0.0.1, not localhost: browsers ignore HSTS for an IP
+# address, so the app's Strict-Transport-Security header cannot make a
+# browser refuse Docker Compose's plain HTTP on localhost:8000 later.
+make_certificates() {
+  local dir="$1"
+  echo "==> HTTPS: certificate authority and certificates for this deploy (valid $CERT_DAYS days)"
+  mkdir -m 700 "$dir"
+  quietly openssl req -x509 -new -nodes -newkey ec -pkeyopt ec_paramgen_curve:P-256 -sha256 \
+    -days "$CERT_DAYS" -keyout "$dir/ca.key" -out "$dir/ca.crt" \
+    -subj "/O=DocVault test/CN=DocVault $CLUSTER deploy CA $(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    -addext "basicConstraints=critical,CA:TRUE,pathlen:0" \
+    -addext "keyUsage=critical,keyCertSign,cRLSign" \
+    -addext "nameConstraints=critical,permitted;IP:127.0.0.1/255.255.255.255,permitted;DNS:svc"
+  issue_certificate "$dir" app docvault.docvault.svc "IP:127.0.0.1,DNS:docvault.docvault.svc"
+  issue_certificate "$dir" grafana grafana.monitoring.svc "IP:127.0.0.1,DNS:grafana.monitoring.svc"
+  mkdir -p "$STATE_DIR"
+  cp "$dir/ca.crt" "$CA_CERT"
+  echo "    CA certificate: $CA_CERT"
+  echo "    SHA-256 fingerprint: $(ca_fingerprint "$CA_CERT")"
+}
+
+# Issues a server certificate signed by the deploy's CA.
+#   issue_certificate DIR NAME COMMON_NAME SUBJECT_ALT_NAMES
+issue_certificate() {
+  local dir="$1" name="$2"
+  quietly openssl req -new -nodes -newkey ec -pkeyopt ec_paramgen_curve:P-256 -sha256 \
+    -keyout "$dir/$name.key" -out "$dir/$name.csr" -subj "/O=DocVault test/CN=$3"
+  printf '%s\n' "basicConstraints=critical,CA:FALSE" "keyUsage=critical,digitalSignature" \
+    "extendedKeyUsage=serverAuth" "subjectAltName=$4" > "$dir/$name.ext"
+  quietly openssl x509 -req -in "$dir/$name.csr" -CA "$dir/ca.crt" -CAkey "$dir/ca.key" \
+    -set_serial "0x$(openssl rand -hex 16)" -days "$CERT_DAYS" -sha256 \
+    -extfile "$dir/$name.ext" -out "$dir/$name.crt"
+  quietly openssl verify -CAfile "$dir/ca.crt" -purpose sslserver "$dir/$name.crt"
+}
+
+# The SHA-256 fingerprint of a certificate, as lowercase hex without colons
+# (it is also used as a Kubernetes annotation value).
+ca_fingerprint() {
+  openssl x509 -in "$1" -noout -fingerprint -sha256 | sed -E 's/.*=//; s/://g' | tr 'A-F' 'a-f'
+}
+
+# Installs the security dashboard (deploy/monitoring/): Loki stores the
+# logs, Grafana Alloy reads the app's and Falco's logs and sends them to
+# Loki, and Grafana shows them, over HTTPS, on 127.0.0.1:$DASHBOARD_PORT.
+install_dashboard() {
+  local manifests="$1" tls_dir="$2" start="$SECONDS"
+  echo "==> Installing the security dashboard (Loki, Grafana Alloy, Grafana)"
+  "${KUBECTL[@]}" apply -f "$manifests/00-namespaces.yaml" >/dev/null
+  # Generated for each deploy, written to a file only this user can read, and
+  # never printed. The secret key replaces Grafana's well-known default.
+  local secrets="$tls_dir/grafana-admin"
+  mkdir -m 700 "$secrets"
+  (umask 077 && openssl rand -hex 24 > "$DASHBOARD_PASSWORD_FILE")
+  tr -d '\n' < "$DASHBOARD_PASSWORD_FILE" > "$secrets/admin-password"
+  openssl rand -hex 32 | tr -d '\n' > "$secrets/secret-key"
+  "${KUBECTL[@]}" -n "$MONITORING_NAMESPACE" create secret generic grafana-admin \
+    --from-file="$secrets" --dry-run=client -o yaml | "${KUBECTL[@]}" apply -f - >/dev/null
+  "${KUBECTL[@]}" -n "$MONITORING_NAMESPACE" create secret tls grafana-tls \
+    --cert="$tls_dir/grafana.crt" --key="$tls_dir/grafana.key" --dry-run=client -o yaml \
+    | "${KUBECTL[@]}" apply -f - >/dev/null
+  "${KUBECTL[@]}" -n "$MONITORING_NAMESPACE" create configmap grafana-dashboards \
+    --from-file="$REPO_ROOT/deploy/monitoring/dashboards/" --dry-run=client -o yaml \
+    | "${KUBECTL[@]}" apply -f - >/dev/null
+  "${KUBECTL[@]}" apply -f "$manifests/" >/dev/null
+  "${KUBECTL[@]}" apply -f "$REPO_ROOT/deploy/test/dashboard-access.yaml" >/dev/null
+  "${KUBECTL[@]}" -n "$MONITORING_NAMESPACE" rollout status deployment/loki --timeout=300s
+  "${KUBECTL[@]}" -n "$COLLECTOR_NAMESPACE" rollout status deployment/alloy --timeout=300s
+  "${KUBECTL[@]}" -n "$MONITORING_NAMESPACE" rollout status deployment/grafana --timeout=300s
+
+  local url="https://127.0.0.1:$DASHBOARD_PORT"
+  local attempt
+  for attempt in $(seq 60); do
+    if curl -fsS --cacert "$CA_CERT" -o /dev/null "$url/api/health" 2>/dev/null; then break; fi
+    if [ "$attempt" -eq 60 ]; then
+      echo "The dashboard does not answer on $url." >&2
+      exit 1
+    fi
+    sleep 2
+  done
+  echo "    $url/ (certificate verified against this deploy's CA)"
+  echo "    user admin, password stored in $DASHBOARD_PASSWORD_FILE"
+  echo "    installed in $((SECONDS - start)) s"
 }
 
 # Renders the Falco chart into a manifest, with the DocVault rules added as a
@@ -633,40 +789,87 @@ POD
   echo "    blocked: $result"
 }
 
+# Checks that the app answers over HTTPS only, with a certificate that
+# verifies against this deploy's CA, and that a test user can sign in and
+# gets a session cookie with the Secure flag.
 smoke_test() {
   local password_file="$1"
-  local base="http://127.0.0.1:$APP_TEST_PORT"
+  local base="https://127.0.0.1:$APP_TEST_PORT"
+  local tls=(--cacert "$CA_CERT")
   echo "==> Smoke test on $base"
 
-  # The baseline has no readiness probe, so the pod counts as ready before
-  # the app listens. Wait for /healthz instead.
+  # The pod counts as ready once the probe answers, but the node port may
+  # take a moment to route to it. Wait for /healthz.
   local ok=""
   for _ in $(seq 90); do
-    if [ "$(curl -fsS "$base/healthz" 2>/dev/null)" = "ok" ]; then ok=1; break; fi
+    if [ "$(curl -fsS "${tls[@]}" "$base/healthz" 2>/dev/null)" = "ok" ]; then ok=1; break; fi
     sleep 2
   done
   if [ -z "$ok" ]; then
-    echo "Smoke test failed: /healthz did not answer within 3 minutes." >&2
+    echo "Smoke test failed: /healthz did not answer over HTTPS within 3 minutes." >&2
     echo "A cluster created before the port mapping existed needs '$0 down' first." >&2
     exit 1
   fi
-  echo "    /healthz answered ok"
+  echo "    /healthz answered ok over HTTPS"
+
+  # The certificate must verify against this deploy's CA, for 127.0.0.1.
+  local handshake
+  if ! handshake="$(openssl s_client -brief -connect "127.0.0.1:$APP_TEST_PORT" \
+    -CAfile "$CA_CERT" -verify_ip 127.0.0.1 -verify_return_error </dev/null 2>&1)" \
+    || ! grep -q '^Verification: OK' <<<"$handshake"; then
+    echo "Smoke test failed: the certificate does not verify against $CA_CERT:" >&2
+    echo "$handshake" >&2
+    exit 1
+  fi
+  grep -E '^(Protocol version|Ciphersuite|Peer certificate|Verification):' <<<"$handshake" \
+    | sed 's/^/    /'
+  echo "    issuer: $(openssl x509 -in "$CA_CERT" -noout -subject | sed 's/^subject=//')"
+  # Without that CA (the system's trusted CAs only), it must not verify.
+  local status=0
+  curl -fsS -o /dev/null "$base/healthz" 2>/dev/null || status=$?
+  if [ "$status" -ne 60 ]; then
+    echo "Smoke test failed: without the deploy's CA, curl should refuse the certificate (exit 60), got $status." >&2
+    exit 1
+  fi
+  echo "    without the deploy's CA: refused (curl exit 60, certificate not trusted)"
+  # Plain HTTP on the same port must not serve the app.
+  local reply
+  status=0
+  reply="$(curl -sS -m 10 "http://127.0.0.1:$APP_TEST_PORT/healthz" 2>&1)" || status=$?
+  if [ "$status" -eq 0 ]; then
+    echo "Smoke test failed: plain HTTP answered: $reply" >&2
+    exit 1
+  fi
+  echo "    plain HTTP: no answer (curl exit $status: ${reply#curl: (*) })"
 
   # A successful sign-in redirects and sets the session cookie. The form
   # needs the CSRF cookie and the matching token from the login page.
   local headers jar token
   jar="$(dirname "$password_file")/cookies"
-  token="$(curl -fsS -c "$jar" "$base/login" \
+  token="$(curl -fsS "${tls[@]}" -c "$jar" "$base/login" \
     | sed -nE 's/.*name="csrf_token" value="([^"]*)".*/\1/p' | head -1)"
-  headers="$(curl -sS -o /dev/null -D - -b "$jar" "$base/login" \
+  headers="$(curl -sS "${tls[@]}" -o /dev/null -D - -b "$jar" "$base/login" \
     --data-urlencode "csrf_token=$token" \
     --data-urlencode "username=alice" \
     --data-urlencode "password@$password_file")"
-  if ! grep -qiE '^HTTP/[0-9.]+ 30[23]' <<<"$headers" || ! grep -qi '^set-cookie:' <<<"$headers"; then
+  if ! grep -qiE '^HTTP/[0-9.]+ 30[23]' <<<"$headers" || ! grep -qi '^set-cookie: docvault_session=' <<<"$headers"; then
     echo "Smoke test failed: test user could not sign in" >&2
     exit 1
   fi
   echo "    test user 'alice' signed in"
+  local cookie
+  cookie="$(grep -i '^set-cookie: docvault_session=' <<<"$headers" | tr -d '\r')"
+  if ! grep -qiE ';[[:space:]]*secure([;[:space:]]|$)' <<<"$cookie"; then
+    echo "Smoke test failed: the session cookie has no Secure flag." >&2
+    exit 1
+  fi
+  # The cookie's attributes, without its value.
+  echo "    session cookie: $(sed -E 's/^[^;]*; *//' <<<"$cookie")"
+  if ! grep -qi '^strict-transport-security: max-age=' <<<"$headers"; then
+    echo "Smoke test failed: no Strict-Transport-Security header over HTTPS." >&2
+    exit 1
+  fi
+  echo "    $(grep -i '^strict-transport-security:' <<<"$headers" | tr -d '\r')"
 }
 
 logs() {
@@ -676,6 +879,13 @@ logs() {
   "${KUBECTL[@]}" -n "$NAMESPACE" logs statefulset/db --tail=50 || true
   "${KUBECTL[@]}" -n "$FALCO_NAMESPACE" get pods -o wide || true
   "${KUBECTL[@]}" -n "$FALCO_NAMESPACE" logs daemonset/falco -c falco --tail=100 || true
+  if "${KUBECTL[@]}" get namespace "$MONITORING_NAMESPACE" >/dev/null 2>&1; then
+    "${KUBECTL[@]}" -n "$MONITORING_NAMESPACE" get pods -o wide || true
+    "${KUBECTL[@]}" -n "$COLLECTOR_NAMESPACE" get pods -o wide || true
+    "${KUBECTL[@]}" -n "$MONITORING_NAMESPACE" logs deployment/loki --tail=30 || true
+    "${KUBECTL[@]}" -n "$COLLECTOR_NAMESPACE" logs deployment/alloy --tail=30 || true
+    "${KUBECTL[@]}" -n "$MONITORING_NAMESPACE" logs deployment/grafana --tail=30 || true
+  fi
   docker logs --tail 50 "$REGISTRY_NAME" || true
 }
 
@@ -686,6 +896,8 @@ down() {
     echo "Deleting registry \"$REGISTRY_NAME\" ..."
     docker rm -f -v "$REGISTRY_NAME" >/dev/null
   fi
+  # The CA certificate and the dashboard password of the deleted cluster.
+  rm -rf "$STATE_DIR"
 }
 
 case "${1:-up}" in

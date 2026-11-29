@@ -5,6 +5,10 @@
 #
 # Usage: scripts/ci/dast.sh
 #   Needs SEED_PASSWORD in the environment (the test users' password).
+#   Pass the same KIND_CLUSTER and APP_TEST_PORT as to deploy.sh. The app is
+#   reached over HTTPS, and its certificate is checked against the deploy's
+#   certificate authority, which deploy.sh writes to DOCVAULT_CA_CERT
+#   (default ~/.cache/docvault/clusters/$KIND_CLUSTER/ca.crt).
 #   Reports go to reports/zap/ (ignored by Git).
 #
 # Blocking conditions: any High risk alert (see docs/security-policy.md), and
@@ -16,12 +20,19 @@ ZAP_IMAGE="zaproxy/zap-stable:2.17.0@sha256:9624669db72f54d86c4b46a7064518bd9bf7
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 APP_TEST_PORT="${APP_TEST_PORT:-18000}"
-TARGET="http://127.0.0.1:$APP_TEST_PORT"
+TARGET="https://127.0.0.1:$APP_TEST_PORT"
+CA_CERT="${DOCVAULT_CA_CERT:-${XDG_CACHE_HOME:-$HOME/.cache}/docvault/clusters/${KIND_CLUSTER:-docvault}/ca.crt}"
 REPORT_DIR="$REPO_ROOT/reports/zap"
 
 : "${SEED_PASSWORD:?Set SEED_PASSWORD}"
 
-if [ "$(curl -fsS "$TARGET/healthz" 2>/dev/null)" != "ok" ]; then
+if [ ! -f "$CA_CERT" ]; then
+  echo "No CA certificate at $CA_CERT. Run scripts/ci/deploy.sh up first (same KIND_CLUSTER)." >&2
+  exit 1
+fi
+# Every curl below checks the certificate against the deploy's CA.
+CURL=(curl --cacert "$CA_CERT")
+if [ "$("${CURL[@]}" -fsS "$TARGET/healthz" 2>/dev/null)" != "ok" ]; then
   echo "DocVault is not answering on $TARGET. Run scripts/ci/deploy.sh up first." >&2
   exit 1
 fi
@@ -36,21 +47,21 @@ work_dir="$(mktemp -d)"
 sessions_dir="$(mktemp -d)"
 trap 'rm -rf "$cookie_jar" "$work_dir" "$sessions_dir"' EXIT
 # Forms need the CSRF cookie and the matching token from the login page.
-csrf_token="$(curl -fsS -c "$cookie_jar" "$TARGET/login" \
+csrf_token="$("${CURL[@]}" -fsS -c "$cookie_jar" "$TARGET/login" \
   | sed -nE 's/.*name="csrf_token" value="([^"]*)".*/\1/p' | head -1)"
 # The password is read from standard input, so it never appears in the
 # process list.
-printf '%s' "$SEED_PASSWORD" | curl -fsS -o /dev/null -b "$cookie_jar" -c "$cookie_jar" \
+printf '%s' "$SEED_PASSWORD" | "${CURL[@]}" -fsS -o /dev/null -b "$cookie_jar" -c "$cookie_jar" \
   "$TARGET/login" --data-urlencode "csrf_token=$csrf_token" \
   --data-urlencode "username=alice" --data-urlencode "password@-"
 # ZAP's active scan fuzzes the login form as alice, which locks her name for
 # 5 minutes (O2 fix). Existing sessions keep working, so the access control
 # test signs in now and reuses these sessions after the scan.
 echo "==> Access control: signing in as alice, bob and the auditor before the scan"
-python3 "$REPO_ROOT/scripts/ci/authz_check.py" --base-url "$TARGET" \
+python3 "$REPO_ROOT/scripts/ci/authz_check.py" --base-url "$TARGET" --cacert "$CA_CERT" \
   --save-sessions "$sessions_dir/sessions.json"
 printf 'Quarterly figures, test data only.\n' \
-  | curl -fsS -o /dev/null -b "$cookie_jar" "$TARGET/documents" -F "csrf_token=$csrf_token" \
+  | "${CURL[@]}" -fsS -o /dev/null -b "$cookie_jar" "$TARGET/documents" -F "csrf_token=$csrf_token" \
     -F "title=Quarterly report" -F "file=@-;filename=quarterly-report.txt"
 
 echo "==> ZAP: authenticated spider and active scan of $TARGET"
@@ -63,6 +74,11 @@ chmod 0777 "$work_dir"
 sed "s|\${DAST_TARGET}|$TARGET|g" "$REPO_ROOT/scripts/ci/zap/plan.yaml" > "$work_dir/plan.yaml"
 # Host networking lets ZAP reach the app on this machine's loopback address.
 # SEED_PASSWORD is passed by name, so its value is not on the command line.
+# ZAP does not check server certificates: it is an attack proxy, built to
+# scan sites whatever their certificate, and it has no option to trust a
+# given CA. That is acceptable here because the target is fixed to
+# 127.0.0.1, where nothing can intercept the connection; the certificate is
+# checked by the smoke test in deploy.sh and by every other client below.
 zap_status=0
 docker run --rm \
   --network host \
@@ -85,6 +101,14 @@ if [ ! -f "$REPORT_DIR/zap-report.json" ]; then
 elif [ "$zap_status" -eq 1 ]; then
   echo "ZAP reported a plan error; the results may be incomplete." >&2
   gate_status=1
+# ZAP stops early and discards its session, alerts included, after repeated
+# authentication failures, and still reports success. A scan of DocVault
+# always raises at least informational alerts (its sign-in form), so an
+# empty report means the scan did not really run.
+elif ! python3 -I -c 'import json, sys; sys.exit(not any(s["alerts"] for s in json.load(open(sys.argv[1]))["site"]))' \
+  "$REPORT_DIR/zap-report.json"; then
+  echo "ZAP's report has no alert at all: the scan stopped early (for example, it could not stay signed in)." >&2
+  gate_status=1
 else
   echo "==> Reports in $REPORT_DIR"
   python3 "$REPO_ROOT/scripts/ci/zap_gate.py" "$REPORT_DIR/zap-report.json" || gate_status=$?
@@ -97,7 +121,7 @@ fi
 # results are shown.
 echo "==> Access control: replaying alice's URLs as bob, the auditor and anonymously"
 authz_status=0
-python3 "$REPO_ROOT/scripts/ci/authz_check.py" --base-url "$TARGET" \
+python3 "$REPO_ROOT/scripts/ci/authz_check.py" --base-url "$TARGET" --cacert "$CA_CERT" \
   --sessions "$sessions_dir/sessions.json" \
   --urls "$REPORT_DIR/zap-urls.txt" --report "$REPORT_DIR/authz-report.json" || authz_status=$?
 

@@ -1,6 +1,8 @@
 # OWASP ZAP Automation Framework plan: authenticated scan of DocVault.
 # Run by scripts/ci/dast.sh, which replaces ${DAST_TARGET} with the app's
-# address. ZAP reads SEED_PASSWORD from the environment; it is never written here.
+# address (https://127.0.0.1:<port>; ZAP does not check the certificate, see
+# dast.sh). ZAP reads SEED_PASSWORD from the environment; it is never
+# written here.
 env:
   contexts:
     - name: docvault
