@@ -31,7 +31,10 @@ fi
 echo "==> Uploading a sample document as alice"
 cookie_jar="$(mktemp)"
 work_dir="$(mktemp -d)"
-trap 'rm -rf "$cookie_jar" "$work_dir"' EXIT
+# Sessions for the access control test, kept outside the folder mounted
+# into ZAP's container.
+sessions_dir="$(mktemp -d)"
+trap 'rm -rf "$cookie_jar" "$work_dir" "$sessions_dir"' EXIT
 # Forms need the CSRF cookie and the matching token from the login page.
 csrf_token="$(curl -fsS -c "$cookie_jar" "$TARGET/login" \
   | sed -nE 's/.*name="csrf_token" value="([^"]*)".*/\1/p' | head -1)"
@@ -40,6 +43,12 @@ csrf_token="$(curl -fsS -c "$cookie_jar" "$TARGET/login" \
 printf '%s' "$SEED_PASSWORD" | curl -fsS -o /dev/null -b "$cookie_jar" -c "$cookie_jar" \
   "$TARGET/login" --data-urlencode "csrf_token=$csrf_token" \
   --data-urlencode "username=alice" --data-urlencode "password@-"
+# ZAP's active scan fuzzes the login form as alice, which locks her name for
+# 5 minutes (O2 fix). Existing sessions keep working, so the access control
+# test signs in now and reuses these sessions after the scan.
+echo "==> Access control: signing in as alice, bob and the auditor before the scan"
+python3 "$REPO_ROOT/scripts/ci/authz_check.py" --base-url "$TARGET" \
+  --save-sessions "$sessions_dir/sessions.json"
 printf 'Quarterly figures, test data only.\n' \
   | curl -fsS -o /dev/null -b "$cookie_jar" "$TARGET/documents" -F "csrf_token=$csrf_token" \
     -F "title=Quarterly report" -F "file=@-;filename=quarterly-report.txt"
@@ -89,6 +98,7 @@ fi
 echo "==> Access control: replaying alice's URLs as bob, the auditor and anonymously"
 authz_status=0
 python3 "$REPO_ROOT/scripts/ci/authz_check.py" --base-url "$TARGET" \
+  --sessions "$sessions_dir/sessions.json" \
   --urls "$REPORT_DIR/zap-urls.txt" --report "$REPORT_DIR/authz-report.json" || authz_status=$?
 
 if [ "$gate_status" -ne 0 ] || [ "$authz_status" -ne 0 ]; then
