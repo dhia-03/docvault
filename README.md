@@ -38,7 +38,7 @@ cp .env.example .env   # then set local test passwords and a SECRET_KEY (see the
 docker compose up -d --build
 ```
 
-The application listens on `127.0.0.1` at the port set by `APP_PORT`. To deploy it to a throwaway Kubernetes cluster with Kyverno and Falco, as CI does, see [deploy/README.md](deploy/README.md). The demo accounts are `admin`, `alice`, `bob` and `auditor`, and they all use `SEED_PASSWORD`. Stop it with `docker compose down`.
+The application listens on `127.0.0.1` at the port set by `APP_PORT`. To deploy it to a throwaway Kubernetes cluster with Kyverno and Falco, as CI does, see [deploy/README.md](deploy/README.md). The demo accounts are `admin`, `alice`, `bob` and `auditor`, and they all use `SEED_PASSWORD`. The admin pages require two-factor authentication: the first time, `admin` is sent to the Account page to add the account to an authenticator app (any TOTP app), and later sign-ins ask for its code. Stop it with `docker compose down`.
 
 ## Security checks
 
