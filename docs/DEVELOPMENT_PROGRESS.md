@@ -1,6 +1,6 @@
 # Development progress
 
-Last updated: 2026-11-23
+Last updated: 2026-11-29
 
 ## Current status
 
@@ -20,6 +20,7 @@ The project is technically complete. All seven planted flaws were documented, ex
 | 8. Revoke-then-purge demonstration | Done: revoked, verified, purged and verified (`docs/f05-revoke-then-purge.md`) |
 | 9. Runtime detection and incident response plan | Done (merged into `main` through #11 and #12); P1 and P2 drills run as technical run-throughs on 2026-11-24, team rehearsal planned |
 | 10. Report, slides, contribution sheet and AI declaration | Report written (`docs/rapport/`), only team information left; defence deck and talk script built (`docs/presentation/DocVault-soutenance.pptx`), visual check in PowerPoint pending; Annexe B template ready, sheets to fill; AI log up to date |
+| Additions after `v1-secure` | On `integrate/additions` (pull request #26 into `secure`, not merged): DocVault Semgrep rules, nightly scan, admin two-factor, access control test, signed images with SBOM, HTTPS in the cluster, security dashboard, live demo `scripts/demo.sh`; D2 and the ZAP lock-out fixed |
 
 ## Completed
 
@@ -77,6 +78,8 @@ Run locally with Docker on 2026-11-09, unless dated otherwise.
 | Account controls, 2026-11-24 | 76 tests passed; upgrade from migration 0001 to 0003 on PostgreSQL with existing data; on Compose: revoke, disable, enable, CSV export with address and request ID checked; `run_all.py` 0 tested flaws exploitable; DV-A1 to DV-A4 detected |
 | Drills P1 and P2 on kind, 2026-11-24 | Scripted run-throughs: alert within 0.2 s, containment within 2.4 s, recovery verified (0 tested flaws exploitable); two findings fed back into the playbooks ([record](evidence/drills/2026-11-24-p1-p2.md)) |
 | Merges of #13 to #17 and #16 into `secure`, 2026-11-25 | Each pull request was brought up to date with `secure` and passed all required checks again before its merge (runs 45539111155, 45539741333, 45540542419, 45541316466) |
+| Additions on a fresh HTTPS kind cluster, 2026-11-29 | Deploy with signature, Kyverno, network and TLS checks passed; ZAP with alice's session: 41 URLs on a cluster that already held more documents (17 on a fresh one in CI run 46302964020, against 7 signed out), no High alert; access control test 104 checks passed; `scripts/demo.sh`: 0 of 5 tested flaws exploitable, DV-A1 to DV-A4 and DV-R1 to DV-R4 detected, every alert in the dashboard |
+| CI run 46302964020 on pull request #26, 2026-11-29 | All seven checks passed with the eight additions; DAST: spider 17 URLs signed in, no High alert, access control test 68 checks on 18 URLs passed; Kyverno refused the non-compliant pod and the unsigned image; Falco detected DV-R1 to DV-R4 |
 | CI run 45083855384, 2026-11-23 | ZAP blocked with the same 4 High alerts, plus one false positive on `/documents/1/share`; report in `docs/evidence/` |
 | CI run 45071375296 on pull request #2, 2026-11-22 | All five checks failed with the same results as locally; log in `docs/evidence/` |
 
@@ -84,8 +87,9 @@ Run locally with Docker on 2026-11-09, unless dated otherwise.
 
 - The deploy stage uses kind, not Minikube. The same script runs locally, so Minikube is no longer needed.
 - The deploy stage does not wait for the static checks, so the vulnerable baseline can be scanned by ZAP. Merging still needs every check.
-- ZAP scans as one user, so it cannot find F01 (access between users), and it missed the stored XSS.
-- The current Semgrep rule packs miss F03 and F04.
+- ZAP scans as one user; the access control test that follows it replays alice's URLs as other users and catches F01. ZAP missed the stored XSS.
+- The public Semgrep rule packs miss F03 and F04; DocVault's own rules catch them, but were written after the flaws were known.
+- HTTPS is only in the kind cluster, with a certificate authority made for each deploy; Docker Compose stays on plain HTTP.
 - The pytest suite runs on SQLite, so it checks the secure query logic, not PostgreSQL-specific behaviour. The exploit script and ZAP cover the real database.
 
 ## Open questions

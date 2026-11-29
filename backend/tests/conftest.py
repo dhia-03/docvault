@@ -41,12 +41,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
-from sqlalchemy import create_engine  # noqa: E402
+from sqlalchemy import create_engine, select  # noqa: E402
 from sqlalchemy.orm import Session, sessionmaker  # noqa: E402
 
 import app.config  # noqa: E402
 import app.main  # noqa: E402
-from app import login_throttle, security_events  # noqa: E402
+from app import login_throttle, mfa, security_events  # noqa: E402
 from app.auth import SESSION_COOKIE, hash_password  # noqa: E402
 from app.csrf import CSRF_COOKIE, new_cookie_value, token_for  # noqa: E402
 from app.db import get_db  # noqa: E402
@@ -173,20 +173,74 @@ def client(make_client) -> TestClient:
 
 
 @pytest.fixture
-def login(make_client, users) -> Callable[[str], TestClient]:
+def enroll(session_factory: sessionmaker[Session]) -> Callable[[str], str]:
+    """Turns on two-factor authentication for a user, straight in the database.
+
+    Returns the secret, generated for each test (never a fixed one in the
+    code). test_mfa.py covers enrolling through the account page.
+    """
+
+    def turn_on(username: str) -> str:
+        with session_factory() as session:
+            user = session.scalar(select(User).where(User.username == username))
+            if not user.totp_enabled:
+                user.totp_secret = mfa.new_secret()
+                user.totp_enabled = True
+                user.totp_last_step = None
+                session.commit()
+            return user.totp_secret
+
+    return turn_on
+
+
+@pytest.fixture
+def fresh_code(session_factory: sessionmaker[Session]) -> Callable[[str], str]:
+    """A code the app will accept for the user now.
+
+    Codes cannot be used twice, so when the current step was already used
+    (a second sign-in within 30 seconds) this takes the next step's code,
+    which the app also accepts.
+    """
+
+    def code(username: str) -> str:
+        with session_factory() as session:
+            user = session.scalar(select(User).where(User.username == username))
+            step = mfa.current_step()
+            if user.totp_last_step is not None and user.totp_last_step >= step:
+                step = user.totp_last_step + 1
+            assert step <= mfa.current_step() + mfa.VALID_WINDOW, "no unused code left"
+            return mfa.code_at(user.totp_secret, step)
+
+    return code
+
+
+@pytest.fixture
+def login(make_client, users, session_factory, enroll, fresh_code) -> Callable[..., TestClient]:
     """Returns a new client signed in as the given user.
 
     Each user gets a separate client, so session cookies never mix.
+    Administrators get two-factor authentication turned on and sign in with
+    a code, as the admin pages require; pass mfa=False to sign one in with
+    the password only, or mfa=True to do the same for any other role.
     """
 
-    def sign_in(username: str) -> TestClient:
+    def sign_in(username: str, mfa: bool | None = None) -> TestClient:
+        if mfa is None:
+            with session_factory() as session:
+                role = session.scalar(select(User.role).where(User.username == username))
+            mfa = role == "admin"
+        if mfa:
+            enroll(username)
         client = make_client()
         response = client.post(
             "/login", data={"username": username, "password": TEST_PASSWORD}
         )
+        if mfa:
+            assert response.headers.get("location") == "/login/code", response.text
+            response = client.post("/login/code", data={"code": fresh_code(username)})
         assert response.status_code == 303, response.text
+        assert response.headers["location"] == "/documents"
         assert SESSION_COOKIE in client.cookies
         return client
 
     return sign_in
-

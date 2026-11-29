@@ -1,0 +1,12 @@
+rules:
+  - id: docvault-cookie-not-httponly
+    languages: [python]
+    severity: ERROR
+    message: >-
+      This cookie is readable by page scripts (httponly=False), so an injected
+      script can steal it (F03). Set httponly=True.
+    metadata:
+      cwe: "CWE-1004: Sensitive Cookie Without 'HttpOnly' Flag"
+      owasp: "A02:2025 Security Misconfiguration"
+      docvault-flaw: F03
+    pattern: $RESPONSE.set_cookie(..., httponly=False, ...)

@@ -360,17 +360,65 @@ pres.addSection({ title: "Détecter et répondre" });
   s.addNotes("Le plan de réponse a sept playbooks, chacun avec des commandes réelles, les preuves à garder avant d'agir, et la vérification finale. Nous l'avons exercé sur deux scénarios. P1 : un cookie forgé est détecté en 0,15 seconde ; un cookie volé est contenu en déconnectant un seul utilisateur, puis nous traitons la clé comme exposée et la changeons. P2 : un shell dans le conteneur est détecté par Falco en 0,2 seconde, et le pod est isolé sans détruire les preuves. Soyons honnêtes sur ces temps : ce sont ceux d'un script, pas d'une équipe. Les exercices ont corrigé deux points du plan, notamment qu'après un redémarrage il faut attendre la fin de l'ancien pod.");
 }
 
-// 14. Limits.
+// 14. Additions after v1-secure.
+pres.addSection({ title: "Améliorer" });
+{
+  const s = content("Améliorer", "Après v1-secure : huit ajouts");
+  const items = [
+    ["Règles Semgrep DocVault", "F01, F03, F04 : les 7 emplacements plantés"],
+    ["Scan chaque nuit", "Tout le pipeline sur main, même sans changement"],
+    ["Accès entre utilisateurs", "54 constats sur la version vulnérable, dont F01"],
+    ["2FA des administrateurs", "TOTP, chaque code utilisable une seule fois"],
+    ["Images signées et SBOM", "Kyverno refuse une image non signée"],
+    ["HTTPS dans le cluster", "Cookie Secure, HSTS, certificat vérifié"],
+    ["Tableau de bord", "Alertes de l'appli et de Falco, toutes retrouvées"],
+    ["Démo en une commande", "scripts/demo.sh : 5 étapes en 5 min 30"],
+  ];
+  items.forEach(([head, body], i) => {
+    const col = i % 4, row = Math.floor(i / 4);
+    const x = 0.5 + col * 2.3, y = 1.1 + row * 1.85;
+    card(s, `addition ${i + 1}`, x, y, 2.15, 1.65);
+    disc(s, `addition ${i + 1} number`, x + 0.15, y + 0.15, 0.45, row === 0 ? TEAL : NAVY, String(i + 1), 15);
+    text(s, `addition ${i + 1} title`, head, { x: x + 0.7, y: y + 0.12, w: 1.35, h: 0.55, fontSize: 14, bold: true, color: NAVY, valign: "middle" });
+    text(s, `addition ${i + 1} body`, body, { x: x + 0.15, y: y + 0.78, w: 1.9, h: 0.8, fontSize: 13 });
+  });
+  text(s, "additions scope", "Pull request #26 vers secure, testée ensemble sur un cluster kind neuf en HTTPS. Elles répondent aux limites de la première version.",
+    { x: 0.5, y: 4.85, w: 9.0, h: 0.35, fontSize: 12, italic: true, color: SLATE });
+  s.addNotes("Après le tag v1-secure, nous avons ajouté huit améliorations qui répondent aux limites que nous avions nous-mêmes écrites. Côté analyse : des règles Semgrep propres à DocVault, qui retrouvent exactement les sept emplacements plantés de F01, F03 et F04, et un passage du pipeline chaque nuit. Côté tests dynamiques : un test qui rejoue chaque page d'alice en tant que bob, auditeur et anonyme, et qui trouve enfin F01 automatiquement. Côté identité : la double authentification pour les administrateurs. Côté chaîne d'approvisionnement : l'image est signée à chaque déploiement, avec son SBOM, et Kyverno refuse toute image non signée, ce qui ferme les exceptions E1 et E2. Enfin HTTPS dans le cluster, un tableau de bord Grafana qui réunit les deux couches d'alertes, et un script qui fait toute cette démonstration en une commande. Précision honnête : les règles et le test d'accès ont été écrits une fois les failles connues.");
+}
+
+// 15. What testing the additions together found.
+{
+  const s = content("Améliorer", "Quand un contrôle en affaiblit un autre");
+  const cases = [
+    ["ZAP se bloquait lui-même", "7 → 17", "URL trouvées par ZAP sur un cluster neuf",
+      "Ses attaques verrouillaient son propre compte (O2) : il s'arrêtait en silence, et le contrôle passait quand même. Il reçoit désormais une session, et le contrôle vérifie qu'il a scanné connecté."],
+    ["D2 : déni de service", "12", "connexions simultanées pour tuer l'appli",
+      "Chaque mot de passe vérifié coûte 64 Mio. Au plus deux vérifications à la fois : 20 connexions culminent à 205 Mio."],
+  ];
+  cases.forEach(([head, stat, label, body], i) => {
+    const x = 0.5 + i * 4.6;
+    card(s, `case ${i + 1}`, x, 1.1, 4.4, 3.3, MIST);
+    text(s, `case ${i + 1} title`, head, { x: x + 0.25, y: 1.25, w: 3.9, h: 0.4, fontSize: 18, bold: true, color: NAVY });
+    text(s, `case ${i + 1} stat`, [{ text: stat, options: { fontSize: 36, bold: true, color: i === 0 ? TEAL : RED, breakLine: true } }, { text: label, options: { fontSize: 12, color: SLATE } }], { x: x + 0.25, y: 1.75, w: 3.9, h: 0.95 });
+    text(s, `case ${i + 1} body`, body, { x: x + 0.25, y: 2.8, w: 3.9, h: 1.5, fontSize: 14 });
+  });
+  text(s, "lesson", "Vérifier qu'un scan a vraiment tourné compte autant que son seuil.",
+    { x: 0.5, y: 4.55, w: 9.0, h: 0.5, fontSize: 15, italic: true, color: NAVY });
+  s.addNotes("Tester les ajouts ensemble a révélé deux problèmes que nous n'aurions pas vus un par un. Le premier : notre verrouillage des connexions, la correction O2, a affaibli le DAST sans que rien ne le signale. Les attaques de ZAP sur le formulaire de connexion verrouillaient alice, son propre compte ; ZAP ne pouvait plus se reconnecter, s'arrêtait et jetait ses résultats, tout en annonçant un succès. Le contrôle « aucune alerte High » passait donc sur un rapport incomplet. Maintenant, le script se connecte avant le scan et donne la session à ZAP, qui ne connaît plus le mot de passe, et le contrôle échoue si ZAP n'a atteint aucune page de document. Résultat, sur un cluster neuf : 17 URL trouvées au lieu de 7. Le second : une vraie faille de déni de service, trouvée parce que ZAP faisait tomber l'application. Douze connexions erronées simultanées suffisaient à dépasser la mémoire autorisée. La leçon : il faut vérifier qu'un contrôle a vraiment tourné, pas seulement qu'il est vert.");
+}
+
+// 16. Limits.
 pres.addSection({ title: "Conclusion" });
 {
   const s = content("Conclusion", "Ce que nos contrôles ne prouvent pas");
   const limits = [
-    ["F01 est invisible aux scanners", "Seuls les tests métier la couvrent"],
-    ["ZAP scanne avec un seul compte", "Il ne teste pas l'accès entre utilisateurs"],
-    ["Pas de HTTPS en local", "Le drapeau Secure du cookie n'y est pas exercé"],
+    ["Règles écrites après coup", "Semgrep et test d'accès écrits une fois F01 connue"],
+    ["HTTPS de test seulement", "Autorité créée à chaque déploiement ; Compose en HTTP"],
     ["Tests sur SQLite", "Le comportement propre à PostgreSQL relève de ZAP et du script"],
     ["Purge incomplète côté GitHub", "Les références de PR gardent les anciens commits"],
-    ["Pas de registre d'images", "D'où les exceptions E1 et E2"],
+    ["Signature sans identité", "Prouve l'origine du déploiement, pas l'auteur"],
+    ["Alertes transmises à personne", "Le tableau de bord montre, quelqu'un doit regarder"],
   ];
   limits.forEach(([head, body], i) => {
     const col = i % 3, row = Math.floor(i / 3);
@@ -380,10 +428,10 @@ pres.addSection({ title: "Conclusion" });
     text(s, `limit ${i + 1} title`, head, { x: x + 0.75, y: y + 0.17, w: 1.95, h: 0.6, fontSize: 14, bold: true, color: NAVY });
     text(s, `limit ${i + 1} body`, body, { x: x + 0.2, y: y + 0.85, w: 2.45, h: 0.7, fontSize: 13 });
   });
-  s.addNotes("Le rapport consacre un chapitre entier à ce que nos contrôles ne prouvent pas. Les principaux : F01 n'est visible d'aucun scanner ; ZAP ne teste qu'avec un compte, donc pas l'accès d'un utilisateur aux données d'un autre ; il n'y a pas de HTTPS en local ; les tests tournent sur SQLite ; la purge laisse les anciens commits accessibles par les références de pull request jusqu'à une demande au support GitHub ; et l'absence de registre d'images nous a obligés à deux exceptions Checkov, documentées.");
+  s.addNotes("Le rapport consacre un chapitre entier à ce que nos contrôles ne prouvent pas, même après les ajouts. Les règles Semgrep et le test d'accès ont été écrits une fois F01 connue : ils empêchent son retour, ils ne prouvent pas que nous l'aurions trouvée. HTTPS n'existe que dans le cluster de test, avec une autorité créée à chaque déploiement. Les tests tournent sur SQLite. La purge laisse les anciens commits accessibles par les références de pull request jusqu'à une demande au support GitHub. La signature prouve que l'image vient du déploiement, pas qui l'a construite. Et le tableau de bord montre les alertes, mais ne prévient personne.");
 }
 
-// 15. AI use.
+// 17. AI use.
 {
   const s = content("Conclusion", "Usage de l'IA, déclaré");
   card(s, "ai tool", 0.5, 1.1, 4.3, 3.4);
@@ -407,17 +455,18 @@ pres.addSection({ title: "Conclusion" });
   s.addNotes("Le cahier des charges demande de déclarer tout usage de l'IA. Nous avons utilisé Claude Code, avec le modèle Claude Opus 5.5, et des sous-agents pour certaines parties comme Falco, le plan de réponse et le premier jet du rapport. Chaque production est déclarée dans ai-usage.md, avec ce qui a été vérifié. Aucun résultat n'est repris sans avoir été rejoué : tests, CI, exécution sur un vrai cluster. [Compléter selon l'usage réel de chaque membre, en cohérence avec les fiches Annexe B.]");
 }
 
-// 16. Conclusion.
+// 18. Conclusion.
 {
   const s = pres.addSlide({ masterName: "TITRE", sectionTitle: "Conclusion" });
   s.addText("Ce que nous retenons", { placeholder: "title" });
   s.addText([
     { text: "Chaque couche voit des choses différentes : statique, dynamique, tests, exécution.", options: { bullet: true, breakLine: true } },
     { text: "Une preuve par résultat, et un chapitre sur ce qui n'est pas prouvé.", options: { bullet: true, breakLine: true } },
-    { text: "Révoquer d'abord : purger seul ne protège de rien.", options: { bullet: true } },
+    { text: "Révoquer d'abord : purger seul ne protège de rien.", options: { bullet: true, breakLine: true } },
+    { text: "Vérifier que chaque contrôle a vraiment tourné, pas seulement qu'il est vert.", options: { bullet: true } },
   ], { x: 0.6, y: 2.4, w: 8.8, h: 1.6, isTextBox: true, margin: 0, fontSize: 18, color: WHITE, paraSpaceAfter: 8, valign: "top", objectName: "takeaways" });
   s.addText("Merci. Questions ?", { x: 0.6, y: 4.3, w: 8.8, h: 0.6, isTextBox: true, margin: 0, fontSize: 24, bold: true, color: TEAL, objectName: "questions" });
-  s.addNotes("Trois choses à retenir. Chaque couche voit des choses différentes : aucun outil seul n'aurait trouvé les sept failles. Ce qui compte, c'est de pouvoir dire précisément ce que chaque contrôle prouve, et ce qu'il ne prouve pas. Et pour un secret exposé, l'ordre est toujours le même : révoquer d'abord, purger ensuite. Merci, nous répondons à vos questions.");
+  s.addNotes("Quatre choses à retenir. Chaque couche voit des choses différentes : aucun outil seul n'aurait trouvé les sept failles. Ce qui compte, c'est de pouvoir dire précisément ce que chaque contrôle prouve, et ce qu'il ne prouve pas. Pour un secret exposé, l'ordre est toujours le même : révoquer d'abord, purger ensuite. Et un contrôle vert ne suffit pas : il faut vérifier qu'il a vraiment tourné, comme notre scan ZAP nous l'a appris. Merci, nous répondons à vos questions.");
 }
 
 (async () => {

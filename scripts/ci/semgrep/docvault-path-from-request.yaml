@@ -1,0 +1,22 @@
+rules:
+  - id: docvault-path-from-request
+    languages: [python]
+    severity: ERROR
+    message: >-
+      This file path is built from input the client controls (an upload's file
+      name or a string route parameter), so "../" can reach files outside the
+      storage folder (F04). Store files under server-generated names and look
+      them up by document ID.
+    metadata:
+      cwe: "CWE-22: Improper Limitation of a Pathname to a Restricted Directory"
+      owasp: "A01:2025 Broken Access Control"
+      docvault-flaw: F04
+    pattern-either:
+      - pattern: os.path.join(..., $UPLOAD.filename, ...)
+      - pattern: os.path.join(..., $UPLOAD.filename or $DEFAULT, ...)
+      - patterns:
+          - pattern-inside: |
+              @app.$METHOD(...)
+              def $ROUTE(..., $PARAM: str, ...):
+                  ...
+          - pattern: os.path.join(..., $PARAM, ...)

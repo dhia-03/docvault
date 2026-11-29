@@ -1,0 +1,26 @@
+rules:
+  - id: docvault-route-missing-access-check
+    languages: [python]
+    severity: ERROR
+    message: >-
+      This route loads a document by ID with get_document() but never checks
+      that the user may read it (F01). Use get_readable_document() or
+      get_owned_document(), which do the check.
+    metadata:
+      cwe: "CWE-639: Authorization Bypass Through User-Controlled Key"
+      owasp: "A01:2025 Broken Access Control"
+      docvault-flaw: F01
+    patterns:
+      - pattern-inside: |
+          @app.$METHOD($PATH, ...)
+          def $ROUTE(...):
+              ...
+      - metavariable-regex:
+          metavariable: $PATH
+          regex: .*\{document_id\}.*
+      - pattern: get_document(...)
+      - pattern-not-inside: |
+          $DOC = get_document(...)
+          ...
+          if not can_read(..., $DOC, ...):
+              ...

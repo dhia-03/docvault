@@ -1,0 +1,8 @@
+<!-- ruleid: docvault-jinja-safe-filter -->
+<p>Results for: {{ q|safe }}</p>
+<!-- ruleid: docvault-jinja-safe-filter -->
+<h1>{{ document.title | safe }}</h1>
+<!-- ok: docvault-jinja-safe-filter -->
+<h1>{{ document.title }}</h1>
+<!-- ok: docvault-jinja-safe-filter -->
+<p>{{ "safe" }} is only a word here</p>
