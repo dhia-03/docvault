@@ -1,0 +1,20 @@
+# The security dashboard: Grafana shows the application's security events
+# and alerts (DV-A, JSON lines on the app's standard output) and Falco's
+# alerts (DV-R, JSON on Falco's standard output), which Grafana Alloy reads
+# and stores in Loki. Installed by scripts/ci/deploy.sh when
+# DEPLOY_DASHBOARD=1 (the default locally; CI sets 0). See "Security
+# dashboard" in deploy/README.md.
+#
+# Two namespaces, so that the Kyverno exclusion the collector needs (a
+# service account token, to read pod logs through the Kubernetes API) is a
+# whole namespace holding that one workload. Excluding single pods by label
+# would turn off Kyverno's checks of Deployments for the whole policy.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: monitoring
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: log-collector

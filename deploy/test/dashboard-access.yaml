@@ -1,0 +1,17 @@
+# Test access only, not part of the dashboard deployment, like access.yaml.
+# scripts/ci/deploy.sh maps this node port to 127.0.0.1:$DASHBOARD_PORT on
+# the host, so the security dashboard is reachable from this machine only.
+apiVersion: v1
+kind: Service
+metadata:
+  name: grafana-test-access
+  namespace: monitoring
+spec:
+  type: NodePort
+  selector:
+    app: grafana
+  ports:
+    - name: https
+      port: 3000
+      targetPort: 3000
+      nodePort: 30300

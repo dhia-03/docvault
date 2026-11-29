@@ -74,6 +74,12 @@ SECURITY_HEADERS = {
     "X-Frame-Options": "DENY",
     "Referrer-Policy": "no-referrer",
 }
+# Tells the browser to use HTTPS only for this host for a year, so a later
+# plain-HTTP link or a downgrade attempt cannot expose the session cookie.
+# Sent on HTTPS responses only: browsers ignore it over HTTP, and Docker
+# Compose, which serves plain HTTP for local development, must not send it.
+# Browsers also ignore it for IP addresses such as 127.0.0.1.
+HSTS_HEADER = "max-age=31536000"
 
 
 @app.middleware("http")
@@ -81,6 +87,8 @@ async def add_security_headers(request: Request, call_next) -> Response:
     response = await call_next(request)
     for name, value in SECURITY_HEADERS.items():
         response.headers.setdefault(name, value)
+    if request.url.scheme == "https":
+        response.headers.setdefault("Strict-Transport-Security", HSTS_HEADER)
     return response
 
 
