@@ -61,8 +61,11 @@ PUBLIC = re.compile(r"^/(login|healthz|static/.*)?$")
 # Never requested: signing out would end the session; deleting is tested on
 # purpose, once, at the end.
 SKIPPED = re.compile(r"^/(logout|documents/\d+/delete)")
+# Pages every signed-in user may open, whatever the query string.
+SIGNED_IN_PAGES = {"/documents", "/account"}
 DOCUMENT = re.compile(r"^/documents/(\d+)(/download|/preview)?$")
-MAX_URLS = 400
+# Requests made while collecting alice's URLs, at most.
+MAX_URLS = 500
 
 TOKEN_FIELD = re.compile(r'name="csrf_token" value="([^"]*)"')
 LINK = re.compile(r'href="([^"]+)"')
@@ -171,11 +174,16 @@ class Document:
 
 @dataclass
 class Rule:
-    """Who may open a URL. readers=None means any signed-in user."""
+    """Who may open a URL. readers=None means any signed-in user.
+
+    known=False: the test cannot tell which users may open it, so only the
+    anonymous request is checked.
+    """
 
     readers: set[str] | None
     what: str
     flaw: str = ""
+    known: bool = True
 
 
 def flaw_hint(path: str, query: str) -> str:
@@ -201,7 +209,8 @@ def classify(url: str, documents: dict[int, Document]) -> Rule | None:
     if match:
         document = documents.get(int(match.group(1)))
         if document is None:
-            return Rule(None, "document of unknown owner")
+            # Its page did not name an owner, so only the session is checked.
+            return Rule(None, "document of unknown owner", known=False)
         return Rule(document.readers(), f"document {document.id} of {document.owner}",
                     flaw_hint(path, parts.query))
     if path == "/preview":
@@ -211,7 +220,9 @@ def classify(url: str, documents: dict[int, Document]) -> Rule | None:
             document = matches[0]
             return Rule(document.readers(), f"preview of document {document.id} of {document.owner}",
                         flaw_hint(path, parts.query))
-    return Rule(None, "signed-in page")
+    if path in SIGNED_IN_PAGES:
+        return Rule(None, "signed-in page")
+    return Rule(None, "page not in the rules", known=False)
 
 
 @dataclass
@@ -279,16 +290,23 @@ def harvest(alice: Client, base_url: str, seeds: list[str], documents: dict[int,
     queue = list(dict.fromkeys(seeds))
     seen = set(queue)
     reachable = []
-    while queue and len(seen) <= MAX_URLS:
+    fetched = 0
+    while queue and fetched < MAX_URLS:
         url = queue.pop(0)
         path = urllib.parse.urlsplit(url).path
         if PUBLIC.match(path) or SKIPPED.match(path):
             continue
         response = alice.get(url)
+        fetched += 1
         if response.status != 200:
             continue
         reachable.append(url)
         page = response.text
+        # The detail page names the owner of a download or preview.
+        match = DOCUMENT.match(path)
+        if match and f"/documents/{match.group(1)}" not in seen:
+            seen.add(f"/documents/{match.group(1)}")
+            queue.append(f"/documents/{match.group(1)}")
         match = re.fullmatch(r"/documents/(\d+)", path)
         if match:
             document_id = int(match.group(1))
@@ -373,6 +391,9 @@ def run(base_url: str, password: str, url_files: list[str]) -> tuple[list[Result
         if rule is None:
             continue
         users = [MEMBER_OWNER, *others] if url in ROLE_PAGES else list(others)
+        if not rule.known:
+            print(f"Note: {url} ({rule.what}): only checked without a session.")
+            users = [ANONYMOUS]
         clients = {MEMBER_OWNER: alice, **others}
         responses = {user: clients[user].get(url) for user in users}
         if url in ROLE_PAGES and all(r.status == 404 for r in responses.values()):

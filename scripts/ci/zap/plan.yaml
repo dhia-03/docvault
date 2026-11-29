@@ -69,7 +69,7 @@ jobs:
     parameters:
       context: docvault
       type: url
-      source: sitestree
+      source: all
       fileName: /zap/wrk/zap-urls.txt
 
   - type: report
