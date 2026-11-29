@@ -3,12 +3,13 @@
 {% block content %}
 <h1>Users</h1>
 <table>
-  <thead><tr><th>Username</th><th>Status</th><th>Role</th><th>Account actions</th></tr></thead>
+  <thead><tr><th>Username</th><th>Status</th><th>2FA</th><th>Role</th><th>Account actions</th></tr></thead>
   <tbody>
     {% for account in users %}
     <tr>
       <td>{{ account.username }}</td>
       <td>{{ "disabled" if account.disabled else "active" }}</td>
+      <td>{{ "on" if account.totp_enabled else "off" }}</td>
       <td>
         <form class="row" method="post" action="/admin/users/{{ account.id }}/role">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -36,6 +37,12 @@
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <button>{{ "Enable" if account.disabled else "Disable" }}</button>
         </form>
+        {% if account.totp_enabled or account.totp_secret %}
+        <form class="row" method="post" action="/admin/users/{{ account.id }}/reset-2fa">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button>Reset 2FA</button>
+        </form>
+        {% endif %}
         {% endif %}
       </td>
     </tr>
