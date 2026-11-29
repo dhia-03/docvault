@@ -391,7 +391,7 @@ pres.addSection({ title: "Améliorer" });
 {
   const s = content("Améliorer", "Quand un contrôle en affaiblit un autre");
   const cases = [
-    ["ZAP se bloquait lui-même", "7 → 41", "URL trouvées par ZAP",
+    ["ZAP se bloquait lui-même", "7 → 17", "URL trouvées par ZAP sur un cluster neuf",
       "Ses attaques verrouillaient son propre compte (O2) : il s'arrêtait en silence, et le contrôle passait quand même. Il reçoit désormais une session, et le contrôle vérifie qu'il a scanné connecté."],
     ["D2 : déni de service", "12", "connexions simultanées pour tuer l'appli",
       "Chaque mot de passe vérifié coûte 64 Mio. Au plus deux vérifications à la fois : 20 connexions culminent à 205 Mio."],
@@ -405,7 +405,7 @@ pres.addSection({ title: "Améliorer" });
   });
   text(s, "lesson", "Vérifier qu'un scan a vraiment tourné compte autant que son seuil.",
     { x: 0.5, y: 4.55, w: 9.0, h: 0.5, fontSize: 15, italic: true, color: NAVY });
-  s.addNotes("Tester les ajouts ensemble a révélé deux problèmes que nous n'aurions pas vus un par un. Le premier : notre verrouillage des connexions, la correction O2, a affaibli le DAST sans que rien ne le signale. Les attaques de ZAP sur le formulaire de connexion verrouillaient alice, son propre compte ; ZAP ne pouvait plus se reconnecter, s'arrêtait et jetait ses résultats, tout en annonçant un succès. Le contrôle « aucune alerte High » passait donc sur un rapport incomplet. Maintenant, le script se connecte avant le scan et donne la session à ZAP, qui ne connaît plus le mot de passe, et le contrôle échoue si ZAP n'a atteint aucune page de document. Résultat : 41 URL trouvées au lieu de 7. Le second : une vraie faille de déni de service, trouvée parce que ZAP faisait tomber l'application. Douze connexions erronées simultanées suffisaient à dépasser la mémoire autorisée. La leçon : il faut vérifier qu'un contrôle a vraiment tourné, pas seulement qu'il est vert.");
+  s.addNotes("Tester les ajouts ensemble a révélé deux problèmes que nous n'aurions pas vus un par un. Le premier : notre verrouillage des connexions, la correction O2, a affaibli le DAST sans que rien ne le signale. Les attaques de ZAP sur le formulaire de connexion verrouillaient alice, son propre compte ; ZAP ne pouvait plus se reconnecter, s'arrêtait et jetait ses résultats, tout en annonçant un succès. Le contrôle « aucune alerte High » passait donc sur un rapport incomplet. Maintenant, le script se connecte avant le scan et donne la session à ZAP, qui ne connaît plus le mot de passe, et le contrôle échoue si ZAP n'a atteint aucune page de document. Résultat, sur un cluster neuf : 17 URL trouvées au lieu de 7. Le second : une vraie faille de déni de service, trouvée parce que ZAP faisait tomber l'application. Douze connexions erronées simultanées suffisaient à dépasser la mémoire autorisée. La leçon : il faut vérifier qu'un contrôle a vraiment tourné, pas seulement qu'il est vert.");
 }
 
 // 16. Limits.
