@@ -29,15 +29,21 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
-from app import csrf, login_throttle, request_context, security_events
+from app import csrf, login_throttle, mfa, request_context, security_events
 from app.auth import (
+    MFA_PENDING_COOKIE,
+    MFA_PENDING_MAX_AGE_SECONDS,
     SESSION_COOKIE,
     SESSION_MAX_AGE_SECONDS,
+    MfaRequired,
     NotAuthenticated,
     client_ip,
+    create_pending,
     create_session,
     current_user,
     hash_password,
+    pending_user,
+    require_admin,
     require_role,
     session_serializer,
     verify_password,
@@ -68,6 +74,12 @@ SECURITY_HEADERS = {
     "X-Frame-Options": "DENY",
     "Referrer-Policy": "no-referrer",
 }
+# Tells the browser to use HTTPS only for this host for a year, so a later
+# plain-HTTP link or a downgrade attempt cannot expose the session cookie.
+# Sent on HTTPS responses only: browsers ignore it over HTTP, and Docker
+# Compose, which serves plain HTTP for local development, must not send it.
+# Browsers also ignore it for IP addresses such as 127.0.0.1.
+HSTS_HEADER = "max-age=31536000"
 
 
 @app.middleware("http")
@@ -75,6 +87,8 @@ async def add_security_headers(request: Request, call_next) -> Response:
     response = await call_next(request)
     for name, value in SECURITY_HEADERS.items():
         response.headers.setdefault(name, value)
+    if request.url.scheme == "https":
+        response.headers.setdefault("Strict-Transport-Security", HSTS_HEADER)
     return response
 
 
@@ -134,6 +148,19 @@ def render(request: Request, name: str, status_code: int = 200, **context) -> Re
 
 def redirect(url: str) -> RedirectResponse:
     return RedirectResponse(url, status_code=303)
+
+
+def set_session_cookie(response: Response, user: User, mfa_passed: bool) -> None:
+    # F03 fix: HttpOnly keeps the cookie away from page scripts, and Secure
+    # keeps it off plain HTTP (see SESSION_COOKIE_SECURE).
+    response.set_cookie(
+        SESSION_COOKIE,
+        create_session(user, mfa=mfa_passed),
+        max_age=SESSION_MAX_AGE_SECONDS,
+        httponly=True,
+        secure=SESSION_COOKIE_SECURE,
+        samesite="lax",
+    )
 
 
 def audit(db: Session, actor: str, action: str, target: str = "") -> None:
@@ -213,6 +240,13 @@ def get_owned_document(db: Session, document_id: int, user: User) -> Document:
 @app.exception_handler(NotAuthenticated)
 def handle_not_authenticated(_request: Request, _exc: NotAuthenticated) -> Response:
     return redirect("/login")
+
+
+@app.exception_handler(MfaRequired)
+def handle_mfa_required(_request: Request, _exc: MfaRequired) -> Response:
+    # The account page explains what to do: turn it on, or sign in again
+    # with a code. Nothing of the admin request was carried out.
+    return redirect("/account")
 
 
 DOCUMENT_PATH = re.compile(r"^/documents/(\d+)(?:/|$)")
@@ -303,27 +337,95 @@ def login(
             error="Invalid username or password.",
         )
 
-    login_throttle.record_success(username)
+    if user.totp_enabled:
+        # The password is right, but the sign-in is not finished: no session
+        # yet, only a short-lived token for the code step. The failure count
+        # is kept until the code is right too, so codes cannot be guessed
+        # without limit by someone who knows the password.
+        response = redirect("/login/code")
+        response.set_cookie(
+            MFA_PENDING_COOKIE,
+            create_pending(user),
+            max_age=MFA_PENDING_MAX_AGE_SECONDS,
+            path="/login",
+            httponly=True,
+            secure=SESSION_COOKIE_SECURE,
+            samesite="strict",
+        )
+        return response
+    return complete_login(db, request, user, mfa_passed=False)
+
+
+def complete_login(db: Session, request: Request, user: User, mfa_passed: bool) -> Response:
+    login_throttle.record_success(user.username)
     audit(db, user.username, "login")
     security_events.login_succeeded(user.username, client_ip(request))
     response = redirect("/documents")
-    # F03 fix: HttpOnly keeps the cookie away from page scripts, and Secure
-    # keeps it off plain HTTP (see SESSION_COOKIE_SECURE).
-    response.set_cookie(
-        SESSION_COOKIE,
-        create_session(user),
-        max_age=SESSION_MAX_AGE_SECONDS,
-        httponly=True,
-        secure=SESSION_COOKIE_SECURE,
-        samesite="lax",
-    )
+    set_session_cookie(response, user, mfa_passed)
+    response.delete_cookie(MFA_PENDING_COOKIE, path="/login")
     return response
+
+
+def record_code_failure(db: Session, request: Request, username: str, reason: str, action: str) -> None:
+    """A wrong or replayed two-factor code: audited, logged, and counted by the O2 throttle."""
+    audit(db, username, action)
+    security_events.mfa_failed(username, client_ip(request), request.url.path, reason)
+    if login_throttle.record_failure(username):
+        security_events.account_locked(username, client_ip(request), login_throttle.LOCK_SECONDS)
+
+
+@app.get("/login/code", response_class=HTMLResponse)
+def login_code_page(request: Request, db: Session = Depends(get_db)) -> Response:
+    if pending_user(request, db) is None:
+        return redirect("/login")
+    return render(request, "login_code.html", user=None, error=None)
+
+
+@app.post("/login/code")
+def login_code(
+    request: Request,
+    code: str = Form(..., max_length=16),
+    db: Session = Depends(get_db),
+    _csrf: None = Depends(require_csrf),
+) -> Response:
+    """Second sign-in step, for accounts with two-factor authentication on."""
+    user = pending_user(request, db)
+    if user is None:
+        # Expired, revoked, or never started: back to the password.
+        return redirect("/login")
+
+    locked = login_throttle.seconds_locked(user.username)
+    if locked:
+        security_events.login_throttled(user.username, client_ip(request), locked)
+        response = render(
+            request,
+            "login.html",
+            status_code=429,
+            user=None,
+            error=f"Too many failed sign-ins. Try again in {max(1, locked // 60)} minute(s).",
+        )
+        # Start again from the password once the lock is over.
+        response.delete_cookie(MFA_PENDING_COOKIE, path="/login")
+        return response
+
+    result = mfa.check_code(db, user, code)
+    if result != "ok":
+        record_code_failure(db, request, user.username, result, "login_mfa_failed")
+        return render(
+            request,
+            "login_code.html",
+            status_code=401,
+            user=None,
+            error="Invalid code. Use the current code from your app; each code works once.",
+        )
+    return complete_login(db, request, user, mfa_passed=True)
 
 
 @app.post("/logout")
 def logout(_csrf: None = Depends(require_csrf)) -> Response:
     response = redirect("/login")
     response.delete_cookie(SESSION_COOKIE)
+    response.delete_cookie(MFA_PENDING_COOKIE, path="/login")
     return response
 
 
@@ -508,7 +610,7 @@ def delete_document(
 @app.get("/admin/users", response_class=HTMLResponse)
 def admin_users(
     request: Request,
-    user: User = Depends(require_role("admin")),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> Response:
     users = db.scalars(select(User).order_by(User.id)).all()
@@ -520,7 +622,7 @@ def create_user(
     username: str = Form(..., min_length=3, max_length=64),
     password: str = Form(..., min_length=MIN_PASSWORD_LENGTH),
     role: str = Form(...),
-    user: User = Depends(require_role("admin")),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
     _csrf: None = Depends(require_csrf),
 ) -> Response:
@@ -538,7 +640,7 @@ def create_user(
 def change_role(
     user_id: int,
     role: str = Form(...),
-    user: User = Depends(require_role("admin")),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
     _csrf: None = Depends(require_csrf),
 ) -> Response:
@@ -564,7 +666,7 @@ def get_account(db: Session, user_id: int) -> User:
 def reset_password(
     user_id: int,
     new_password: str = Form(..., min_length=MIN_PASSWORD_LENGTH),
-    user: User = Depends(require_role("admin")),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
     _csrf: None = Depends(require_csrf),
 ) -> Response:
@@ -581,7 +683,7 @@ def reset_password(
 @app.post("/admin/users/{user_id}/revoke-sessions")
 def revoke_sessions(
     user_id: int,
-    user: User = Depends(require_role("admin")),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
     _csrf: None = Depends(require_csrf),
 ) -> Response:
@@ -596,7 +698,7 @@ def revoke_sessions(
 @app.post("/admin/users/{user_id}/disable")
 def disable_account(
     user_id: int,
-    user: User = Depends(require_role("admin")),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
     _csrf: None = Depends(require_csrf),
 ) -> Response:
@@ -613,7 +715,7 @@ def disable_account(
 @app.post("/admin/users/{user_id}/enable")
 def enable_account(
     user_id: int,
-    user: User = Depends(require_role("admin")),
+    user: User = Depends(require_admin),
     db: Session = Depends(get_db),
     _csrf: None = Depends(require_csrf),
 ) -> Response:
@@ -624,9 +726,78 @@ def enable_account(
     return redirect("/admin/users")
 
 
+@app.post("/admin/users/{user_id}/reset-2fa")
+def reset_two_factor(
+    request: Request,
+    user_id: int,
+    user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+    _csrf: None = Depends(require_csrf),
+) -> Response:
+    """Turns off another user's two-factor authentication: a lost phone (playbook P3).
+
+    Their sessions end too, so a session opened by someone holding the old
+    phone does not survive. They sign in with the password and, if they are
+    an administrator, enroll again before using the admin pages.
+    """
+    account = get_account(db, user_id)
+    if account.id == user.id:
+        # An administrator who could reset their own would only need a
+        # password to get rid of the second factor.
+        raise HTTPException(status_code=400, detail="You cannot reset your own two-factor authentication")
+    mfa.clear(account)
+    account.session_version += 1
+    db.commit()
+    audit(db, user.username, "reset_mfa", account.username)
+    security_events.mfa_reset(user.username, account.username, client_ip(request))
+    return redirect("/admin/users")
+
+
+def render_account(
+    request: Request, user: User, status_code: int = 200, error: str | None = None, notice: str | None = None
+) -> Response:
+    setup = None
+    if user.totp_secret and not user.totp_enabled:
+        setup = {
+            # Groups of four are easier to type into an app by hand.
+            "secret": " ".join(user.totp_secret[i:i + 4] for i in range(0, len(user.totp_secret), 4)),
+            "uri": mfa.provisioning_uri(user.totp_secret, user.username),
+        }
+    response = render(
+        request,
+        "account.html",
+        status_code=status_code,
+        user=user,
+        error=error,
+        notice=notice,
+        setup=setup,
+        mfa_session=request.state.mfa,
+    )
+    # The page can show the two-factor secret: keep it out of every cache.
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+def own_password_error(db: Session, user: User, password: str, failed_action: str) -> str | None:
+    """None if the password is right, else the message to show.
+
+    Guessing through the account forms counts like failed sign-ins (O2).
+    """
+    if login_throttle.seconds_locked(user.username):
+        return "Too many failed attempts. Try again later."
+    if not verify_password(user.password_hash, password):
+        login_throttle.record_failure(user.username)
+        audit(db, user.username, failed_action)
+        return "The current password is wrong."
+    return None
+
+
+WRONG_CODE = "The code is wrong. Use the current code from your app; each code works once."
+
+
 @app.get("/account", response_class=HTMLResponse)
 def account_page(request: Request, user: User = Depends(current_user)) -> Response:
-    return render(request, "account.html", user=user, error=None, done=False)
+    return render_account(request, user)
 
 
 @app.post("/account/password")
@@ -639,33 +810,110 @@ def change_own_password(
     _csrf: None = Depends(require_csrf),
 ) -> Response:
     """Changes one's own password, and signs out every other session."""
-    error = None
-    if login_throttle.seconds_locked(user.username):
-        error = "Too many failed attempts. Try again later."
-    elif not verify_password(user.password_hash, current_password):
-        # Guessing through this form counts like failed sign-ins (O2).
-        login_throttle.record_failure(user.username)
-        audit(db, user.username, "change_password_failed")
-        error = "The current password is wrong."
-    elif len(new_password) < MIN_PASSWORD_LENGTH:
+    error = own_password_error(db, user, current_password, "change_password_failed")
+    if error is None and len(new_password) < MIN_PASSWORD_LENGTH:
         error = f"The new password must have at least {MIN_PASSWORD_LENGTH} characters."
     if error:
-        return render(request, "account.html", status_code=400, user=user, error=error, done=False)
+        return render_account(request, user, status_code=400, error=error)
 
     user.password_hash = hash_password(new_password)
     user.session_version += 1
     db.commit()
     audit(db, user.username, "change_password")
-    response = render(request, "account.html", user=user, error=None, done=True)
-    # This browser stays signed in with a cookie for the new version.
-    response.set_cookie(
-        SESSION_COOKIE,
-        create_session(user),
-        max_age=SESSION_MAX_AGE_SECONDS,
-        httponly=True,
-        secure=SESSION_COOKIE_SECURE,
-        samesite="lax",
+    response = render_account(
+        request, user, notice="Password changed. Your other sessions are signed out."
     )
+    # This browser stays signed in with a cookie for the new version, and
+    # keeps the two-factor state of its sign-in.
+    set_session_cookie(response, user, mfa_passed=request.state.mfa)
+    return response
+
+
+@app.post("/account/2fa/setup")
+def start_two_factor(
+    request: Request,
+    current_password: str = Form(...),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+    _csrf: None = Depends(require_csrf),
+) -> Response:
+    """Creates a new secret to add to an authenticator app; not active yet.
+
+    The password is asked so that a stolen session alone cannot attach the
+    thief's phone to the account, which would give them the admin pages.
+    """
+    if user.totp_enabled:
+        return render_account(request, user, status_code=400, error="Two-factor authentication is already on.")
+    error = own_password_error(db, user, current_password, "mfa_setup_failed")
+    if error:
+        return render_account(request, user, status_code=400, error=error)
+    user.totp_secret = mfa.new_secret()
+    user.totp_last_step = None
+    db.commit()
+    return redirect("/account")
+
+
+@app.post("/account/2fa/enable")
+def enable_two_factor(
+    request: Request,
+    code: str = Form(..., max_length=16),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+    _csrf: None = Depends(require_csrf),
+) -> Response:
+    """Turns two-factor authentication on, once a code proves the app is set up."""
+    if user.totp_enabled or not user.totp_secret:
+        return render_account(request, user, status_code=400, error="Start the setup first.")
+    if login_throttle.seconds_locked(user.username):
+        return render_account(request, user, status_code=400, error="Too many failed attempts. Try again later.")
+    result = mfa.check_code(db, user, code)
+    if result != "ok":
+        record_code_failure(db, request, user.username, result, "mfa_enroll_failed")
+        return render_account(request, user, status_code=400, error=WRONG_CODE)
+
+    user.totp_enabled = True
+    # Sessions opened with the password alone end; this one just passed a code.
+    user.session_version += 1
+    db.commit()
+    audit(db, user.username, "mfa_enrolled")
+    security_events.mfa_enrolled(user.username, client_ip(request))
+    response = render_account(
+        request, user, notice="Two-factor authentication is on. Your other sessions are signed out."
+    )
+    set_session_cookie(response, user, mfa_passed=True)
+    return response
+
+
+@app.post("/account/2fa/disable")
+def disable_two_factor(
+    request: Request,
+    current_password: str = Form(...),
+    code: str = Form(..., max_length=16),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+    _csrf: None = Depends(require_csrf),
+) -> Response:
+    """Turns two-factor authentication off: needs the password and a current code."""
+    if not user.totp_enabled:
+        return render_account(request, user, status_code=400, error="Two-factor authentication is not on.")
+    error = own_password_error(db, user, current_password, "mfa_disable_failed")
+    if error is None:
+        result = mfa.check_code(db, user, code)
+        if result != "ok":
+            record_code_failure(db, request, user.username, result, "mfa_disable_failed")
+            error = WRONG_CODE
+    if error:
+        return render_account(request, user, status_code=400, error=error)
+
+    mfa.clear(user)
+    user.session_version += 1
+    db.commit()
+    audit(db, user.username, "mfa_disabled")
+    security_events.mfa_disabled(user.username, client_ip(request))
+    response = render_account(
+        request, user, notice="Two-factor authentication is off. Your other sessions are signed out."
+    )
+    set_session_cookie(response, user, mfa_passed=False)
     return response
 
 

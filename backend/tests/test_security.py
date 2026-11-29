@@ -267,6 +267,17 @@ def test_f03_security_headers(login, path):
     assert response.headers.get("x-content-type-options") == "nosniff"
 
 
+def test_hsts_only_over_https(app_instance):
+    # The kind cluster serves HTTPS; Docker Compose serves plain HTTP for local
+    # development and must not tell the browser to require HTTPS.
+    with TestClient(app_instance, base_url="https://testserver") as https_client:
+        assert https_client.get("/healthz").headers.get(
+            "strict-transport-security"
+        ) == "max-age=31536000"
+    with TestClient(app_instance, base_url="http://testserver") as http_client:
+        assert "strict-transport-security" not in http_client.get("/healthz").headers
+
+
 # F04: path traversal
 
 
@@ -331,8 +342,8 @@ def test_f04_delete_removes_the_stored_file(login, storage_dir):
 # F05: hard-coded signing key
 
 
-def forge_session(key: str, user_id: int) -> str:
-    return URLSafeTimedSerializer(key, salt="session").dumps({"uid": user_id})
+def forge_session(key: str, user_id: int, **claims) -> str:
+    return URLSafeTimedSerializer(key, salt="session").dumps({"uid": user_id, **claims})
 
 
 def test_f05_cookie_signed_with_other_key_is_refused(client, users):
@@ -345,10 +356,14 @@ def test_f05_cookie_signed_with_other_key_is_refused(client, users):
     assert response.headers["location"] == "/login"
 
 
-def test_f05_cookie_signed_with_configured_key_is_accepted(client, users):
+def test_f05_cookie_signed_with_configured_key_is_accepted(client, users, enroll):
     # Control for the test above: the same cookie, signed with the real key,
     # does open the page, so the refusal really comes from the signature.
-    client.cookies.set(SESSION_COOKIE, forge_session(TEST_SECRET_KEY, users["admin"].id))
+    # The admin pages also need a two-factor sign-in, which the cookie states.
+    enroll("admin")
+    client.cookies.set(
+        SESSION_COOKIE, forge_session(TEST_SECRET_KEY, users["admin"].id, mfa=True)
+    )
 
     assert client.get("/admin/users").status_code == 200
 

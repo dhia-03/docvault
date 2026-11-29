@@ -24,6 +24,17 @@ class User(Base):
     # Written into every session cookie. Raising it signs this user out
     # everywhere, without touching other users' sessions.
     session_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # Two-factor authentication (app/mfa.py). The secret is set when enrollment
+    # starts and only counts once totp_enabled is true, after a valid code.
+    # Stored in clear, like the rest of the row: anyone who can read the
+    # database can make codes. Better: encrypt it with a key kept outside the
+    # database (a separate Kubernetes secret), so a database dump alone is
+    # not enough.
+    totp_secret: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    totp_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # The time step (30-second slot) of the last code accepted, so the same
+    # code, or an older one, cannot be used twice.
+    totp_last_step: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
 
 class Document(Base):
