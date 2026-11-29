@@ -7,6 +7,8 @@ jinja2
 python-multipart
 argon2-cffi
 itsdangerous
+# Two-factor authentication codes (RFC 6238) for the admin pages.
+pyotp
 # F06 fix: no known vulnerability in 6.0.3 (OSV, 2026-11-23). The code also
 # uses safe_load, which cannot build Python objects whatever the version.
 pyyaml==6.0.3

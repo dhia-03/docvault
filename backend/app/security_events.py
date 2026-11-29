@@ -219,6 +219,37 @@ def csrf_rejected(username: str | None, ip: str | None, path: str) -> None:
     emit("csrf_rejected", username=username, ip=ip, path=path)
 
 
+def mfa_failed(username: str, ip: str | None, path: str, reason: str) -> None:
+    """A wrong or replayed two-factor code (reason "invalid" or "replayed").
+
+    Never given the code itself. At sign-in the password was right, so
+    whoever is guessing probably knows it: repeated failures raise DV-A1 for
+    the username, with reason "mfa".
+    """
+    emit("mfa_failed", username=username, ip=ip, path=path, reason=reason)
+    count = _observe(BRUTE_FORCE, f"mfa:{username[:MAX_TEXT_LENGTH]}")
+    if count is not None:
+        _alert(BRUTE_FORCE, count, username=username, ip=ip, reason="mfa")
+
+
+def mfa_enrolled(username: str, ip: str | None) -> None:
+    emit("mfa_enrolled", username=username, ip=ip)
+
+
+def mfa_disabled(username: str, ip: str | None) -> None:
+    emit("mfa_disabled", username=username, ip=ip)
+
+
+def mfa_reset(admin: str, username: str, ip: str | None) -> None:
+    """An administrator turned off another user's two-factor authentication."""
+    emit("mfa_reset", user=admin, username=username, ip=ip)
+
+
+def mfa_required(username: str, ip: str | None, path: str) -> None:
+    """An administrator opened an admin page without a two-factor sign-in."""
+    emit("mfa_required", username=username, ip=ip, path=path)
+
+
 def reset() -> None:
     """Clears all counters. For tests."""
     with _lock:
