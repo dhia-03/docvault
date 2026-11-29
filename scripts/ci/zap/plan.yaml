@@ -63,6 +63,15 @@ jobs:
       maxRuleDurationInMins: 3
       maxScanDurationInMins: 20
 
+  # Every URL ZAP found as alice, for the access control test in dast.sh,
+  # which replays them as other users.
+  - type: export
+    parameters:
+      context: docvault
+      type: url
+      source: sitestree
+      fileName: /zap/wrk/zap-urls.txt
+
   - type: report
     parameters:
       template: traditional-json
