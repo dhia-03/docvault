@@ -101,8 +101,9 @@ class Client:
     def __init__(self, base_url: str, name: str) -> None:
         self.base_url = base_url
         self.name = name
+        self.jar = http.cookiejar.CookieJar()
         self.opener = urllib.request.build_opener(
-            urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()), NoRedirect()
+            urllib.request.HTTPCookieProcessor(self.jar), NoRedirect()
         )
         self.csrf_token: str | None = None
 
@@ -154,6 +155,37 @@ def sign_in(base_url: str, username: str, password: str) -> Client:
     if response.status not in (302, 303) or not response.location.endswith("/documents"):
         raise SetupError(f"could not sign in as {username}: HTTP {response.status}")
     return client
+
+
+# Sessions opened before the ZAP scan. ZAP's fuzzing of the login form makes
+# the login lock (O2 fix) refuse alice for 5 minutes, but a session that
+# already exists keeps working, so dast.sh signs in first (--save-sessions)
+# and replays with those sessions after the scan (--sessions).
+SIGNED_IN_USERS = ("alice", "bob", "auditor")
+
+
+def save_sessions(base_url: str, password: str, path: str) -> None:
+    sessions = {}
+    for user in SIGNED_IN_USERS:
+        client = sign_in(base_url, user, password)
+        sessions[user] = {"cookies": {c.name: c.value for c in client.jar}, "csrf": client.token()}
+    # The file holds live session cookies: only this user may read it.
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as target:
+        json.dump(sessions, target)
+
+
+def load_sessions(base_url: str, path: str) -> dict[str, "Client"]:
+    with open(path, encoding="utf-8") as source:
+        sessions = json.load(source)
+    clients = {}
+    for user, saved in sessions.items():
+        client = Client(base_url, user)
+        cookie = "; ".join(f"{name}={value}" for name, value in saved["cookies"].items())
+        client.opener.addheaders.append(("Cookie", cookie))
+        client.csrf_token = saved["csrf"]
+        clients[user] = client
+    return clients
 
 
 def redirects_to_login(response: Response) -> bool:
@@ -345,10 +377,15 @@ def created_id(response: Response) -> int:
     return int(match.group(1))
 
 
-def run(base_url: str, password: str, url_files: list[str]) -> tuple[list[Result], int]:
+def run(base_url: str, password: str, url_files: list[str],
+        saved: dict[str, Client] | None = None) -> tuple[list[Result], int]:
     run_id = secrets.token_hex(4)
-    alice = sign_in(base_url, MEMBER_OWNER, password)
-    others = {user: sign_in(base_url, user, password) for user in (OTHER_MEMBER, AUDITOR)}
+
+    def session(user: str) -> Client:
+        return saved[user] if saved and user in saved else sign_in(base_url, user, password)
+
+    alice = session(MEMBER_OWNER)
+    others = {user: session(user) for user in (OTHER_MEMBER, AUDITOR)}
     others[ANONYMOUS] = Client(base_url, ANONYMOUS)
 
     documents: dict[int, Document] = {}
@@ -448,6 +485,10 @@ def main() -> int:
     parser.add_argument("--report", help="write every result to this JSON file")
     parser.add_argument("--verbose", action="store_true",
                         help="print every check, not only the findings")
+    parser.add_argument("--save-sessions", metavar="FILE",
+                        help="only sign in as alice, bob and the auditor, and save the sessions (before ZAP)")
+    parser.add_argument("--sessions", metavar="FILE",
+                        help="reuse sessions saved with --save-sessions instead of signing in")
     args = parser.parse_args()
     base_url = args.base_url.rstrip("/")
     host = urllib.parse.urlsplit(base_url).hostname
@@ -460,8 +501,13 @@ def main() -> int:
         return 2
 
     try:
-        results, url_count = run(base_url, password, args.urls)
-    except (SetupError, OSError) as error:
+        if args.save_sessions:
+            save_sessions(base_url, password, args.save_sessions)
+            print(f"Signed in as {', '.join(SIGNED_IN_USERS)}; sessions saved for the replay.")
+            return 0
+        saved = load_sessions(base_url, args.sessions) if args.sessions else None
+        results, url_count = run(base_url, password, args.urls, saved)
+    except (SetupError, OSError, ValueError, KeyError) as error:
         print(f"Access control test could not run: {error}", file=sys.stderr)
         return 2
 
