@@ -1,0 +1,229 @@
+# Grafana Alloy collects the security signals: it reads the logs of the
+# DocVault app container and of Falco through the Kubernetes API, as
+# `kubectl logs` does, and sends them to Loki.
+#
+# Reading through the API, rather than the node's /var/log/pods, means the
+# collector needs no host path, no root user and no capability, so it is not
+# excluded from the "restricted" Pod Security policy, unlike Falco. What it
+# needs instead is a service account token, which Kyverno's
+# disallow-service-account-token policy refuses everywhere else; that one
+# policy excludes this namespace (deploy/kyverno/pod-security.yaml). The
+# token can only list pods and read their logs, in the docvault and falco
+# namespaces (the Roles below), and nothing else runs in this namespace.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: alloy
+  namespace: log-collector
+---
+# One Role per namespace read, not a ClusterRole: the token cannot read the
+# logs of Kubernetes itself, Kyverno or the dashboard.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: log-reader
+  namespace: docvault
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: log-collector
+  namespace: docvault
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: log-reader
+subjects:
+  - kind: ServiceAccount
+    name: alloy
+    namespace: log-collector
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: log-reader
+  namespace: falco
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: log-collector
+  namespace: falco
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: log-reader
+subjects:
+  - kind: ServiceAccount
+    name: alloy
+    namespace: log-collector
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: alloy-config
+  namespace: log-collector
+data:
+  config.alloy: |
+    // The pods of the two namespaces the token may read.
+    discovery.kubernetes "pods" {
+      role = "pod"
+      namespaces {
+        names = ["docvault", "falco"]
+      }
+    }
+
+    discovery.relabel "security_logs" {
+      targets = discovery.kubernetes.pods.targets
+
+      // Only the two sources of security signals: the app container (not
+      // its init container, nor the database) and Falco.
+      rule {
+        source_labels = ["__meta_kubernetes_namespace", "__meta_kubernetes_pod_container_name"]
+        separator     = "/"
+        regex         = "docvault/app|falco/falco"
+        action        = "keep"
+      }
+      // job="docvault/app" or job="falco/falco", which the dashboard's
+      // queries select on.
+      rule {
+        source_labels = ["__meta_kubernetes_namespace", "__meta_kubernetes_pod_container_name"]
+        separator     = "/"
+        target_label  = "job"
+      }
+      rule {
+        source_labels = ["__meta_kubernetes_namespace"]
+        target_label  = "namespace"
+      }
+      rule {
+        source_labels = ["__meta_kubernetes_pod_name"]
+        target_label  = "pod"
+      }
+      rule {
+        source_labels = ["__meta_kubernetes_pod_container_name"]
+        target_label  = "container"
+      }
+    }
+
+    // Lines are stored as written, with the time the container wrote them.
+    // The JSON is parsed by the dashboard's queries, so a new event field
+    // needs no change here.
+    loki.source.kubernetes "security_logs" {
+      targets    = discovery.relabel.security_logs.output
+      forward_to = [loki.write.local.receiver]
+    }
+
+    loki.write "local" {
+      endpoint {
+        url = "http://loki.monitoring.svc.cluster.local:3100/loki/api/v1/push"
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: alloy
+  namespace: log-collector
+  annotations:
+    # See the top of this file and deploy/README.md: the token is how the
+    # collector reads logs without host paths, and RBAC limits it to pod
+    # logs in two namespaces.
+    checkov.io/skip1: CKV_K8S_38=The log collector reads pod logs through the Kubernetes API with a token limited by RBAC to two namespaces
+spec:
+  replicas: 1
+  # One collector at a time, so no log line is sent twice.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: alloy
+  template:
+    metadata:
+      labels:
+        app: alloy
+    spec:
+      serviceAccountName: alloy
+      automountServiceAccountToken: true
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: alloy
+          # grafana/alloy 1.21.3 (released 2026-10-28), pinned by the digest
+          # of its multi-platform index and copied into the local registry.
+          image: docvault-registry:5000/grafana/alloy:v1.21.3@sha256:8ab871206bd2d8f89277f53abffee5f452a293980788d52f85fa183a87a505a4
+          imagePullPolicy: Always
+          args:
+            - run
+            - /etc/alloy/config.alloy
+            # Where Alloy remembers how far it has read each log.
+            - --storage.path=/var/lib/alloy/data
+            # The kubelet probes the pod's address, not its loopback.
+            - --server.http.listen-addr=0.0.0.0:12345
+            # No usage statistics sent to Grafana Labs.
+            - --disable-reporting
+          ports:
+            - name: http
+              containerPort: 12345
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          readinessProbe:
+            httpGet:
+              path: /-/ready
+              port: 12345
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /-/healthy
+              port: 12345
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            failureThreshold: 6
+          volumeMounts:
+            - name: config
+              mountPath: /etc/alloy
+              readOnly: true
+            # On /var/lib/alloy, not data/ under it: in the image that
+            # directory is only accessible to Alloy's own user, not 10001.
+            - name: data
+              mountPath: /var/lib/alloy
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          configMap:
+            name: alloy-config
+        - name: data
+          emptyDir:
+            sizeLimit: 256Mi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi

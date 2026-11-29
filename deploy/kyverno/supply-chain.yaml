@@ -1,0 +1,109 @@
+# Supply-chain admission policies. Together they make sure that what runs in
+# the docvault namespace, and in the security dashboard's namespaces, is what
+# this deploy built or approved: every image comes from the cluster's local
+# registry and is referenced by digest, and the DocVault image must also
+# carry a signature and a signed SBOM made with this deploy's key.
+#
+# Two values only exist at deploy time, so scripts/ci/deploy.sh fills them in
+# when it applies this file, and refuses to apply it if one is left:
+# - docvault-registry:5000 becomes the registry's name on the kind network
+#   (one registry per cluster, named after it);
+# - DEPLOY_PUBLIC_KEY becomes the public half of the key pair deploy.sh
+#   generates for each deploy. The private half never leaves deploy.sh's
+#   temporary directory.
+# The same namespaces as in pod-security.yaml are excluded.
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: verify-docvault-image
+  annotations:
+    policies.kyverno.io/title: Signed DocVault image with a signed SBOM
+    policies.kyverno.io/description: >-
+      Only admits the DocVault image if it is signed with this deploy's key
+      and has an SPDX SBOM attestation signed with the same key. An image
+      rebuilt or pushed by anyone without the key is refused.
+spec:
+  # Signatures are checked at admission. A background scan would re-check
+  # running pods against a key from a later deploy.
+  background: false
+  webhookTimeoutSeconds: 30
+  rules:
+    - name: signed-by-this-deploy
+      match:
+        any:
+          - resources:
+              kinds: ["Pod"]
+      exclude:
+        any:
+          - resources:
+              namespaces: ["kube-system", "kyverno", "local-path-storage", "falco"]
+      verifyImages:
+        - imageReferences:
+            - "docvault-registry:5000/docvault-app*"
+          failureAction: Enforce
+          required: true
+          # The image must already be referenced by digest (policy below);
+          # Kyverno must not turn a tag into a digest for it.
+          mutateDigest: false
+          verifyDigest: true
+          # The registry speaks plain HTTP. It is only reachable on the kind
+          # Docker network and the host's loopback interface.
+          imageRegistryCredentials:
+            allowInsecureRegistry: true
+          attestors:
+            - entries:
+                - keys:
+                    publicKeys: |-
+                      DEPLOY_PUBLIC_KEY
+                    # Signed offline: no transparency log entry and no
+                    # certificate to check (see docs/security-policy.md).
+                    rekor:
+                      ignoreTlog: true
+                    ctlog:
+                      ignoreSCT: true
+          attestations:
+            - type: https://spdx.dev/Document
+              attestors:
+                - entries:
+                    - keys:
+                        publicKeys: |-
+                          DEPLOY_PUBLIC_KEY
+                        rekor:
+                          ignoreTlog: true
+                        ctlog:
+                          ignoreSCT: true
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: require-image-digest
+  annotations:
+    policies.kyverno.io/title: Images from the local registry, by digest
+    policies.kyverno.io/description: >-
+      A tag can be moved to another image after review; a digest cannot.
+      Images must also come from the cluster's registry, where deploy.sh put
+      only the signed DocVault image and the pinned PostgreSQL, Loki, Alloy
+      and Grafana images.
+spec:
+  background: true
+  rules:
+    - name: local-registry-by-digest
+      match:
+        any:
+          - resources:
+              kinds: ["Pod"]
+              namespaces: ["docvault", "monitoring", "log-collector"]
+      validate:
+        failureAction: Enforce
+        message: >-
+          Images in the docvault, monitoring and log-collector namespaces must
+          come from docvault-registry:5000 and be referenced by digest
+          (@sha256:...).
+        pattern:
+          spec:
+            =(initContainers):
+              - image: "docvault-registry:5000/*@sha256:*"
+            =(ephemeralContainers):
+              - image: "docvault-registry:5000/*@sha256:*"
+            containers:
+              - image: "docvault-registry:5000/*@sha256:*"

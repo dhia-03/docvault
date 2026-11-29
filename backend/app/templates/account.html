@@ -2,8 +2,44 @@
 {% block title %}Account - DocVault{% endblock %}
 {% block content %}
 <h1>Account</h1>
-{% if done %}<p class="notice">Password changed. Your other sessions are signed out.</p>{% endif %}
+{% if notice %}<p class="notice">{{ notice }}</p>{% endif %}
 {% if error %}<p class="error">{{ error }}</p>{% endif %}
+{% if user.role == "admin" and not user.totp_enabled %}
+<p class="error">Administrators must turn on two-factor authentication before using the admin pages.</p>
+{% elif user.role == "admin" and not mfa_session %}
+<p class="error">The admin pages need a sign-in with a two-factor code: sign out, then sign in again with your code.</p>
+{% endif %}
+
+<h2>Two-factor authentication</h2>
+{% if user.totp_enabled %}
+<p>Two-factor authentication is <strong>on</strong>. Signing in asks for a code from your app.</p>
+<form class="stack" method="post" action="/account/2fa/disable">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <label>Current password <input name="current_password" type="password" required autocomplete="current-password"></label>
+  <label>Current code <input name="code" required inputmode="numeric" maxlength="7" autocomplete="one-time-code"></label>
+  <button>Turn off two-factor authentication</button>
+</form>
+{% elif setup %}
+<p>Add this account to your authenticator app, then enter the code it shows to turn two-factor authentication on.</p>
+<dl>
+  <dt>Secret key</dt><dd><code id="totp-secret">{{ setup.secret }}</code></dd>
+  <dt>Setup link</dt><dd><code id="totp-uri">{{ setup.uri }}</code></dd>
+</dl>
+<p>Keep the key private: anyone who has it can produce your codes.</p>
+<form class="stack" method="post" action="/account/2fa/enable">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <label>Code from the app <input name="code" required inputmode="numeric" maxlength="7" autocomplete="one-time-code"></label>
+  <button>Turn on two-factor authentication</button>
+</form>
+{% else %}
+<p>Two-factor authentication is <strong>off</strong>. With it on, signing in also asks for a code from an authenticator app on your phone.</p>
+<form class="stack" method="post" action="/account/2fa/setup">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <label>Current password <input name="current_password" type="password" required autocomplete="current-password"></label>
+  <button>Set up two-factor authentication</button>
+</form>
+{% endif %}
+
 <h2>Change your password</h2>
 <form class="stack" method="post" action="/account/password">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">

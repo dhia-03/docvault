@@ -1,0 +1,231 @@
+# Grafana serves the security dashboard (dashboards/docvault-security.json),
+# over HTTPS with a certificate from the deploy's CA, like the app. The host
+# reaches it on https://127.0.0.1:$DASHBOARD_PORT only (deploy/test/
+# dashboard-access.yaml and the kind port mapping in deploy.sh).
+#
+# Sign-in is required: there is no anonymous access and no sign-up. The only
+# account is "admin", whose password deploy.sh generates for each deploy and
+# writes to a file readable by the current user only; it is never printed.
+# The dashboard and its data source are provisioned from files and cannot be
+# changed from the web interface. Hardened like the DocVault workloads, and
+# it passes every Kyverno policy with no exception.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-provisioning
+  namespace: monitoring
+data:
+  datasources.yaml: |
+    apiVersion: 1
+    datasources:
+      - name: Loki
+        uid: loki
+        type: loki
+        access: proxy
+        # Plain HTTP inside the cluster: only Grafana can reach Loki, and
+        # only this namespace's network policies allow it.
+        url: http://loki.monitoring.svc.cluster.local:3100
+        isDefault: true
+        editable: false
+  dashboards.yaml: |
+    apiVersion: 1
+    providers:
+      - name: docvault
+        folder: DocVault
+        type: file
+        disableDeletion: true
+        allowUiUpdates: false
+        options:
+          path: /etc/grafana/dashboards
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: grafana
+  namespace: monitoring
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: grafana
+  template:
+    metadata:
+      labels:
+        app: grafana
+      annotations:
+        # Grafana reads its certificate and admin password at start-up, and
+        # keeps its database on the pod's disk. deploy.sh replaces the
+        # placeholder with the fingerprint of this deploy's CA, so each deploy
+        # restarts Grafana with the new certificate and the new password.
+        docvault/ca-sha256: DEPLOY_CA_FINGERPRINT
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: grafana
+          # grafana/grafana 12.4.15 (released 2026-11-10), pinned by the
+          # digest of its multi-platform index and copied into the local
+          # registry. The 12.4 line still gets security fixes, and its image
+          # is about 300 MB against 500 MB for 13.x.
+          image: docvault-registry:5000/grafana/grafana:12.4.15@sha256:2894082f6cf7081aefdc1389265c04000812309208c190d75e8c65f7a30e4b7e
+          imagePullPolicy: Always
+          ports:
+            - name: https
+              containerPort: 3000
+          env:
+            - name: GF_SERVER_PROTOCOL
+              value: https
+            - name: GF_SERVER_HTTP_PORT
+              value: "3000"
+            - name: GF_SERVER_CERT_FILE
+              value: /run/secrets/grafana/tls.crt
+            - name: GF_SERVER_CERT_KEY
+              value: /run/secrets/grafana/tls.key
+            # Replaced by deploy.sh with https://127.0.0.1:$DASHBOARD_PORT/.
+            - name: GF_SERVER_ROOT_URL
+              value: DASHBOARD_ROOT_URL
+            - name: GF_SECURITY_ADMIN_USER
+              value: admin
+            # Grafana's start script reads NAME__FILE into NAME.
+            - name: GF_SECURITY_ADMIN_PASSWORD__FILE
+              value: /run/secrets/grafana/admin-password
+            # Generated per deploy too, instead of Grafana's well-known default.
+            - name: GF_SECURITY_SECRET_KEY__FILE
+              value: /run/secrets/grafana/secret-key
+            - name: GF_SECURITY_COOKIE_SECURE
+              value: "true"
+            - name: GF_SECURITY_COOKIE_SAMESITE
+              value: strict
+            - name: GF_SECURITY_DISABLE_GRAVATAR
+              value: "true"
+            - name: GF_SECURITY_STRICT_TRANSPORT_SECURITY
+              value: "true"
+            - name: GF_AUTH_ANONYMOUS_ENABLED
+              value: "false"
+            - name: GF_USERS_ALLOW_SIGN_UP
+              value: "false"
+            # Grafana would otherwise call grafana.com at start-up (plugin
+            # installation, update checks, news, usage statistics). The
+            # namespace has no internet access, and DNS inside the kind node
+            # is unreliable on WSL anyway.
+            - name: GF_PLUGINS_PREINSTALL_DISABLED
+              value: "true"
+            - name: GF_ANALYTICS_REPORTING_ENABLED
+              value: "false"
+            - name: GF_ANALYTICS_CHECK_FOR_UPDATES
+              value: "false"
+            - name: GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES
+              value: "false"
+            - name: GF_NEWS_NEWS_FEED_ENABLED
+              value: "false"
+            - name: GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH
+              value: /etc/grafana/dashboards/docvault-security.json
+            - name: GF_LOG_MODE
+              value: console
+            - name: GF_LOG_LEVEL
+              value: warn
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          # The kubelet does not check the certificate of an HTTPS probe.
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: 3000
+              scheme: HTTPS
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: 3000
+              scheme: HTTPS
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            failureThreshold: 6
+          volumeMounts:
+            - name: secrets
+              mountPath: /run/secrets/grafana
+              readOnly: true
+            - name: provisioning
+              mountPath: /etc/grafana/provisioning/datasources/datasources.yaml
+              subPath: datasources.yaml
+              readOnly: true
+            - name: provisioning
+              mountPath: /etc/grafana/provisioning/dashboards/dashboards.yaml
+              subPath: dashboards.yaml
+              readOnly: true
+            - name: dashboards
+              mountPath: /etc/grafana/dashboards
+              readOnly: true
+            # Grafana's database (users, sessions), plugins and temporary files.
+            - name: data
+              mountPath: /var/lib/grafana
+            - name: logs
+              mountPath: /var/log/grafana
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        # Made by deploy.sh: grafana-tls (certificate and key) and
+        # grafana-admin (admin password and secret key).
+        - name: secrets
+          projected:
+            defaultMode: 0440
+            sources:
+              - secret:
+                  name: grafana-tls
+                  items:
+                    - key: tls.crt
+                      path: tls.crt
+                    - key: tls.key
+                      path: tls.key
+              - secret:
+                  name: grafana-admin
+                  items:
+                    - key: admin-password
+                      path: admin-password
+                    - key: secret-key
+                      path: secret-key
+        - name: provisioning
+          configMap:
+            name: grafana-provisioning
+        # Made by deploy.sh from deploy/monitoring/dashboards/.
+        - name: dashboards
+          configMap:
+            name: grafana-dashboards
+        - name: data
+          emptyDir:
+            sizeLimit: 256Mi
+        - name: logs
+          emptyDir:
+            sizeLimit: 16Mi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: grafana
+  namespace: monitoring
+spec:
+  selector:
+    app: grafana
+  ports:
+    - name: https
+      port: 3000
+      targetPort: 3000

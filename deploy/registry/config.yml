@@ -1,0 +1,33 @@
+# Configuration of the local OCI registry that scripts/ci/deploy.sh runs next
+# to the kind cluster (distribution 3.1.2). The cluster pulls the DocVault and
+# PostgreSQL images from it, by digest, and Kyverno reads the signatures and
+# the SBOM attestation from it.
+#
+# It listens on plain HTTP, on the kind Docker network and on the host's
+# loopback interface only. It holds throwaway images and is deleted with the
+# cluster, so it has no authentication.
+version: 0.1
+log:
+  level: warn
+storage:
+  filesystem:
+    rootdirectory: /var/lib/registry
+  # Nothing is ever deleted: the registry lives as long as the cluster.
+  delete:
+    enabled: false
+http:
+  addr: :5000
+validation:
+  manifests:
+    # PostgreSQL is pinned by the digest of its multi-platform index. deploy.sh
+    # copies that index unchanged, so the digest stays the same, but only the
+    # linux/amd64 image it points to (about 120 MB compressed): the index
+    # also lists seven other platforms and their build attestations, close to
+    # 1 GB that the cluster never uses. By default the registry refuses an
+    # index whose images are not all present; this asks it to require
+    # linux/amd64 only.
+    indexes:
+      platforms: list
+      platformlist:
+        - os: linux
+          architecture: amd64
