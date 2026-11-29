@@ -12,6 +12,7 @@ The build fails on any exposed secret and on any high-impact issue that we can a
 | Container image | Trivy | `HIGH` or `CRITICAL` with a fix available | Same reasoning as dependencies. It also covers operating-system packages that a dependency scan cannot see | Active |
 | Deployment files | Checkov | Any failed check on the Dockerfile or Kubernetes manifests | These files are ours and small, and each failure can be fixed by a configuration change without waiting for anyone | Active |
 | Dynamic testing, after deployment to a throwaway kind cluster | OWASP ZAP | Any `High` risk alert | This covers exploitable behavior on the running application, such as SQL injection. `Medium` alerts are often missing headers and are tracked instead of blocking | Active |
+| Supply chain, at deployment (same job as ZAP) | syft, cosign, Kyverno | Kyverno admitting an unsigned DocVault image in the deploy's check, or refusing the deploy itself: the app image not signed with this deploy's key or without a signed SBOM, or any image in the `docvault` namespace not taken from the local registry by digest | Pinning by digest stops a tag from being moved to another image after review, and the signature proves the cluster runs the image this run built and described in its SBOM. The SBOM is kept as a CI artifact for audit and later vulnerability lookups | Active |
 | Runtime detection, after deployment (same job as ZAP) | Application alerts and Falco | Any application alert DV-A1 to DV-A4, or Falco rule DV-R1 to DV-R3, that does not fire when its demo triggers it; or any DocVault Falco alert during a normal deploy | Detection that silently stops working gives false confidence, and a noisy rule gets ignored. Both are checked on every run. DV-R4 is reported but not required | Active |
 
 ## Keeping dependencies current
@@ -41,10 +42,12 @@ Each exception is approved by a team member other than its author, normally M2 (
 
 ## Exception register
 
-| ID | Finding | Reason | Compensating control | Owner | Expires |
-| --- | --- | --- | --- | --- | --- |
-| E1 | Checkov `CKV_K8S_15`: image pull policy is `IfNotPresent`, not `Always`, on both workloads | Images are built or pulled on the host and loaded into the kind cluster by `deploy.sh`. There is no registry for the cluster to pull from, so `Always` would make every pod fail | The cluster never pulls anything; PostgreSQL is pinned by digest and the app image is rebuilt and scanned on every run | M3 (container and Kubernetes) | Final submission, or earlier if a registry is added |
-| E2 | Checkov `CKV_K8S_43`: the app image `docvault-app:dev` is referenced by tag, not digest | The image is built locally on each run, so it has no registry digest to pin | The image is built from the reviewed commit in the same job, scanned by Trivy, and loaded directly into the cluster | M3 (container and Kubernetes) | Final submission, or earlier if a registry is added |
+No exception is open.
+
+| ID | Finding | Closed | How |
+| --- | --- | --- | --- |
+| E1 | Checkov `CKV_K8S_15`: image pull policy `IfNotPresent`, not `Always`, on both workloads, because images were loaded into kind with no registry to pull from | 2026-11-29 | `deploy.sh` runs a local registry for the cluster; both workloads pull from it with `Always` |
+| E2 | Checkov `CKV_K8S_43`: the app image `docvault-app:dev` referenced by tag, not digest, because a locally built image had no registry digest | 2026-11-29 | The app image is pushed to that registry and the manifest is applied with its digest (see [deploy/README.md](../deploy/README.md#supply-chain-registry-sbom-signature)) |
 
 ## Exposed secret procedure
 
@@ -62,8 +65,12 @@ A passing pipeline does not mean DocVault is secure.
 - The current Semgrep rule packs missed two planted flaws, F03 (XSS) and F04 (path traversal), at every severity. ZAP found both.
 - Semgrep's `WARNING` and `INFO` rules are not run in the blocking stage.
 - Semgrep rule packs are downloaded at scan time and are not version-pinned, so results can change between runs.
-- Checkov's "any failed check" threshold includes checks that are good practice rather than security, such as liveness probes. Some will not fit a local cluster: an `Always` pull policy and image digests need a registry. These will be handled through recorded exceptions, not by lowering the threshold.
-- The image scan only covers the application image. The PostgreSQL image is pulled as-is and is not scanned.
+- Checkov's "any failed check" threshold includes checks that are good practice rather than security, such as liveness probes. Any that does not fit is handled through a recorded exception, not by lowering the threshold.
+- Checkov reads the committed manifests, where the app image's digest is a placeholder of zeros that `deploy.sh` replaces at deploy time. Checkov therefore checks that a digest is used, not which one; `deploy.sh` and the Kyverno policies check the real one.
+- The image scan only covers the application image. The PostgreSQL image is copied as-is by digest and is neither scanned nor signed.
+- The signing key is generated for each deploy and deleted at its end. A signature proves that the image the cluster admits is the one that run built, not who built it or from which commit: it is not a release-signing key, and anyone who can run `deploy.sh` can sign. The production way is keyless signing in CI (Sigstore: a short-lived certificate tied to the workflow's identity, recorded in a public transparency log), with Kyverno checking that identity. Signing here is offline, so there is no transparency log entry either.
+- Kyverno checks signatures when a pod is admitted only. A pod already running is not re-checked.
+- The local registry has no TLS and no authentication. It is reachable only from the machine running the cluster and is deleted with it.
 - Kyverno publishes no checksum for `install.yaml` in v1.19.2. `deploy.sh` checks it against a SHA-256 recorded on first download, which only proves the file has not changed since then.
 - The Kyverno policies use the `kyverno.io/v1` `ClusterPolicy` format, which Kyverno 1.19 marks as deprecated in favour of CEL-based policies. It still works; migrating is future work.
 - Kyverno and the network policies are tested on kind only. Whether a given cluster enforces network policies depends on its network plugin.
