@@ -64,12 +64,12 @@ flowchart LR
 
 | ID | Category | Element | Threat | Risk | Planned control | Flaw |
 | --- | --- | --- | --- | --- | --- | --- |
-| T01 | Spoofing | Login | Password guessing or credential stuffing | Medium | Login lock per username (O2 fix), strong password hashing, failed-login logging and alert DV-A1 | |
+| T01 | Spoofing | Login | Password guessing or credential stuffing | Medium | Login lock per username (O2 fix), two-factor sign-in (TOTP) for administrators, strong password hashing, failed-login logging and alert DV-A1 | |
 | T02 | Spoofing | Session | Session cookie stolen through script injection | High | `HttpOnly`, `Secure` and `SameSite` cookies; output encoding | F03 |
 | T03 | Spoofing | Session | Hard-coded signing key lets an attacker forge sessions | High | Key supplied at runtime and rotated after exposure | F05 |
 | T04 | Tampering | Database | SQL injection changes records or sharing rules | High | Parameterized queries | F02 |
 | T05 | Tampering | Document storage | Crafted file name writes outside the storage folder | High | Server-generated storage names; path checks | F04 |
-| T06 | Tampering | Dependencies and image | Vulnerable or compromised third-party component | High | Pinned versions, dependency and image scans | F06 |
+| T06 | Tampering | Dependencies and image | Vulnerable or compromised third-party component | High | Pinned versions, dependency and image scans, SBOM, signed images verified by Kyverno, Dependabot | F06 |
 | T07 | Tampering | CI pipeline | Workflow abused to alter a build | Medium | Read-only token, actions and images pinned by digest | |
 | T08 | Repudiation | Sharing and deletion | User denies sharing or deleting a document | Medium | Audit log with user, action, time, client address and request ID, exportable as CSV | |
 | T09 | Information disclosure | Document download | Changing a document ID opens another user's file | High | Ownership or share check on every request | F01 |
@@ -110,7 +110,7 @@ F02, F03 and F04 are the candidates for the two flaws that ZAP must confirm.
 | A05 Injection | F02, F03 | Planned flaws, Semgrep and ZAP |
 | A06 Insecure Design | This threat model, T14 | Design review only. No tool proves this |
 | A07 Authentication Failures | F05, T01, T03 | Planned flaw and login controls |
-| A08 Software or Data Integrity Failures | T06, T07 | Pinned images and actions. Image signing is not planned |
+| A08 Software or Data Integrity Failures | T06, T07 | Pinned images and actions; the app image is signed per deploy, with its SBOM as a signed attestation, and Kyverno only admits signed images pinned by digest |
 | A09 Security Logging and Alerting Failures | T08, T13 | Structured security events, application alerts DV-A1 to DV-A4 and Falco rules DV-R1 to DV-R4, proven in CI ([runtime detection](runtime-detection.md)) |
 | A10 Mishandling of Exceptional Conditions | T14, T15 | Error handling tests. No planned flaw |
 
