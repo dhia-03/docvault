@@ -65,7 +65,7 @@ flowchart LR
 | ID | Category | Element | Threat | Risk | Planned control | Flaw |
 | --- | --- | --- | --- | --- | --- | --- |
 | T01 | Spoofing | Login | Password guessing or credential stuffing | Medium | Login lock per username (O2 fix), two-factor sign-in (TOTP) for administrators, strong password hashing, failed-login logging and alert DV-A1 | |
-| T02 | Spoofing | Session | Session cookie stolen through script injection | High | `HttpOnly`, `Secure` and `SameSite` cookies; output encoding | F03 |
+| T02 | Spoofing | Session | Session cookie stolen through script injection or read on the network | High | `HttpOnly`, `Secure` and `SameSite` cookies; output encoding; HTTPS with HSTS in the cluster | F03 |
 | T03 | Spoofing | Session | Hard-coded signing key lets an attacker forge sessions | High | Key supplied at runtime and rotated after exposure | F05 |
 | T04 | Tampering | Database | SQL injection changes records or sharing rules | High | Parameterized queries | F02 |
 | T05 | Tampering | Document storage | Crafted file name writes outside the storage folder | High | Server-generated storage names; path checks | F04 |
@@ -78,7 +78,7 @@ flowchart LR
 | T12 | Information disclosure | Repository and image | Secret committed to Git or built into an image | High | Runtime secrets, secret scanning, revoke-then-purge procedure | F05 |
 | T13 | Information disclosure | Logs | Passwords, tokens or document contents written to logs | Medium | Structured logs with an allowed list of fields (`security_events.py`, tested) | |
 | T14 | Denial of service | Upload | Very large or repeated uploads fill storage | Medium | Upload size limit and per-user quota (O3 fix), capped `/tmp`, resource limits | |
-| T15 | Denial of service | Search and login | Expensive requests exhaust the application | Low | Rate limits and CPU and memory limits | |
+| T15 | Denial of service | Search and login | Expensive requests exhaust the application | Medium | Rate limits, at most two password checks at a time (D2 fix), CPU and memory limits | |
 | T16 | Elevation of privilege | Admin pages | Member reaches admin functions | High | Server-side role check on every admin route | |
 | T17 | Elevation of privilege | Container | Root or privileged container helps an attacker escape | High | Non-root, read-only root filesystem, dropped capabilities | F07 |
 | T18 | Elevation of privilege | Cluster | Compromised pod reaches other workloads or the Kubernetes API | High | No service account token, least-privilege access, default-deny network rules, admission policy | F07 |

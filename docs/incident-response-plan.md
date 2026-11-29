@@ -146,7 +146,7 @@ note() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >> "$IR/timeline.txt"; }
 note "incident opened"
 ```
 
-Reading the alerts:
+Reading the alerts: the quickest view is the [security dashboard](runtime-detection.md#security-dashboard) (https://127.0.0.1:13000, when `deploy.sh` installed it), which shows the app's DV-A alerts and Falco's DV-R alerts on one page and keeps them after a pod restarts. Loki is not evidence storage: export what matters with the commands below. On the command line:
 
 ```bash
 # Application alerts (DV-A1 to DV-A4), kind and Compose:

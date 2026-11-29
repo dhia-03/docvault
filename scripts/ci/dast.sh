@@ -72,8 +72,17 @@ chmod 0777 "$work_dir"
 # URL stayed literal), so write the target into a copy of the plan. The
 # password is still read from the environment by ZAP.
 sed "s|\${DAST_TARGET}|$TARGET|g" "$REPO_ROOT/scripts/ci/zap/plan.yaml" > "$work_dir/plan.yaml"
+# ZAP scans with alice's session from the sign-in above (see the plan's
+# authentication): ZAP adds ZAP_AUTH_HEADER_VALUE as a Cookie header to
+# every request to ZAP_AUTH_HEADER_SITE, matched on the host name alone.
+# Exported and passed by name, so the cookies are not on the command line.
+DAST_COOKIES="$(awk -F '\t' '$6 == "docvault_session" || $6 == "docvault_csrf" { printf "%s%s=%s", sep, $6, $7; sep = "; " }' "$cookie_jar")"
+case "$DAST_COOKIES" in
+  *docvault_session=*docvault_csrf=* | *docvault_csrf=*docvault_session=*) ;;
+  *) echo "Could not sign in as alice for the scan." >&2; exit 1 ;;
+esac
+export ZAP_AUTH_HEADER=Cookie ZAP_AUTH_HEADER_SITE=127.0.0.1 ZAP_AUTH_HEADER_VALUE="$DAST_COOKIES"
 # Host networking lets ZAP reach the app on this machine's loopback address.
-# SEED_PASSWORD is passed by name, so its value is not on the command line.
 # ZAP does not check server certificates: it is an attack proxy, built to
 # scan sites whatever their certificate, and it has no option to trust a
 # given CA. That is acceptable here because the target is fixed to
@@ -84,7 +93,7 @@ docker run --rm \
   --network host \
   --cap-drop ALL \
   --security-opt no-new-privileges \
-  -e SEED_PASSWORD \
+  -e ZAP_AUTH_HEADER -e ZAP_AUTH_HEADER_SITE -e ZAP_AUTH_HEADER_VALUE \
   -v "$work_dir:/zap/wrk" \
   "$ZAP_IMAGE" \
   zap.sh -cmd -autorun /zap/wrk/plan.yaml || zap_status=$?
@@ -108,6 +117,12 @@ elif [ "$zap_status" -eq 1 ]; then
 elif ! python3 -I -c 'import json, sys; sys.exit(not any(s["alerts"] for s in json.load(open(sys.argv[1]))["site"]))' \
   "$REPORT_DIR/zap-report.json"; then
   echo "ZAP's report has no alert at all: the scan stopped early (for example, it could not stay signed in)." >&2
+  gate_status=1
+# Signed out, ZAP only ever sees the sign-in page. The sample document's
+# pages are only linked for a signed-in alice, so finding them proves the
+# scan ran with her session.
+elif ! grep -qE '/documents/[0-9]+' "$REPORT_DIR/zap-urls.txt" 2>/dev/null; then
+  echo "ZAP never reached a document page: the scan did not run signed in as alice." >&2
   gate_status=1
 else
   echo "==> Reports in $REPORT_DIR"

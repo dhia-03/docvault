@@ -1,8 +1,8 @@
 # OWASP ZAP Automation Framework plan: authenticated scan of DocVault.
 # Run by scripts/ci/dast.sh, which replaces ${DAST_TARGET} with the app's
 # address (https://127.0.0.1:<port>; ZAP does not check the certificate, see
-# dast.sh). ZAP reads SEED_PASSWORD from the environment; it is never
-# written here.
+# dast.sh). ZAP gets alice's session cookies from the environment (see
+# below); they are never written here, and ZAP is not given the password.
 env:
   contexts:
     - name: docvault
@@ -15,30 +15,15 @@ env:
         - "${DAST_TARGET}/logout.*"
         # Deleting would remove the documents the scan is testing.
         - "${DAST_TARGET}/documents/\\d+/delete.*"
-      authentication:
-        method: form
-        parameters:
-          loginPageUrl: ${DAST_TARGET}/login
-          loginRequestUrl: ${DAST_TARGET}/login
-          # csrf_token is a name ZAP knows as an anti-CSRF token: it fetches
-          # loginPageUrl and puts the fresh value in place of this one (O1 fix).
-          loginRequestBody: "csrf_token=zap&username={%username%}&password={%password%}"
-        verification:
-          method: poll
-          pollUrl: ${DAST_TARGET}/documents
-          pollFrequency: 60
-          pollUnits: requests
-          # Signed-in pages show a sign-out button; signed-out requests are
-          # redirected to the login page.
-          loggedInRegex: "Sign out"
-          loggedOutRegex: "(?i)location: /login"
-      sessionManagement:
-        method: cookie
-      users:
-        - name: alice
-          credentials:
-            username: alice
-            password: ${SEED_PASSWORD}
+      # ZAP does not sign in itself. Its attacks on the sign-in and account
+      # forms lock alice's name (O2 fix); a ZAP that signs in then fails to
+      # sign in again, gives up and discards its results while still
+      # reporting success. dast.sh signs in as alice before the scan and
+      # gives ZAP her cookies through ZAP's ZAP_AUTH_HEADER variables, which
+      # add them to every request to 127.0.0.1; an open session keeps
+      # working while the name is locked. ZAP never sees the password.
+      # (Header-based session management with manual authentication did not
+      # send them: the spider then only ever saw the sign-in page.)
   parameters:
     failOnError: true
     progressToStdout: true
@@ -66,7 +51,6 @@ jobs:
   - type: spider
     parameters:
       context: docvault
-      user: alice
       maxDuration: 3
 
   - type: passiveScan-wait
@@ -76,7 +60,6 @@ jobs:
   - type: activeScan
     parameters:
       context: docvault
-      user: alice
       maxRuleDurationInMins: 3
       maxScanDurationInMins: 20
 
