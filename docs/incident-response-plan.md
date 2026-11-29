@@ -416,7 +416,7 @@ The `quarantine` policy can stay: it selects no pod once the quarantined one is 
 
 ### P3: brute force or credential stuffing
 
-**Trigger:** DV-A1 (5 or more failed logins for the same username or client address within 60 seconds).
+**Trigger:** DV-A1 (5 or more failed logins for the same username or client address within 60 seconds). DV-A1 with `reason: "mfa"` means repeated wrong two-factor codes after a correct password: the password is probably known, so treat it as SEV2 and reset it.
 
 **Automatic response (O2 fix).** After 5 failed sign-ins for one username within 5 minutes, that username is locked for 5 minutes: every attempt, even with the right password, gets HTTP 429 and an `account_locked`, then `login_throttled`, event. DV-A1 fires at the same 5th failure. Guessing is limited to about 1,400 tries a day per account, but anyone can lock a known username on purpose (the lock is short for that reason).
 
@@ -444,6 +444,8 @@ The `quarantine` policy can stay: it selects no pod once the quarantined one is 
 | Change the password directly in the database | Yes, by hand *(tested on SQLite only)* | Snippet below. The account owner chooses the new password and runs it, so it never goes through chat |
 | Sign out an attacker who already got in | Yes, for one account | `/admin/users`, "Sign out everywhere" (or a password reset, which does it too) |
 | Disable the account while investigating | Yes | `/admin/users`, "Disable". Its sessions end at once; sign-in answers like a wrong password, and the audit log records `login_disabled` |
+| Lost authenticator phone (admin two-factor) | Yes | Another admin clicks "Reset 2FA" on `/admin/users`: the user is signed out and enrolls again after signing in with the password. An admin cannot reset their own; with a single admin, set `totp_enabled` to false in the database |
+| Compromised admin account | Yes | From another admin account: disable it, reset its password and its 2FA, then rotate the signing key (P1), since a key leak would let anyone forge an admin session with the two-factor flag |
 | Block the source address | Not in the current setups: there is no reverse proxy or firewall in front of the app, and in kind the app may see the node address for every client (not verified) | — |
 | Lift a lock early (the real owner is locked out) | Yes | A password reset from `/admin/users` lifts it. Otherwise wait 5 minutes, or restart the app (`kc -n docvault rollout restart deployment/docvault`), which clears every lock |
 | Cut access entirely | Yes | kind: `kc -n docvault delete service docvault-test-access` (restore with `kc apply -f deploy/test/access.yaml`). Compose: `docker compose stop app` |
@@ -632,7 +634,7 @@ An exception is recorded in the exception register with the finding, the reason,
 | Branch protection on `main` | `gh api 'repos/{owner}/{repo}/branches/main/protection'` | 7 required checks, strict, admins included, no force-push, no deletion |
 | Required checks | Same output, `required_status_checks.contexts` | `Secret scan (Gitleaks)`, `SAST (Semgrep)`, `Dependency scan (Trivy)`, `Image scan (Trivy)`, `IaC scan (Checkov)`, `DAST (ZAP)`, `Tests (pytest)` |
 | Every action pinned by full SHA | `grep -nE 'uses:' .github/workflows/*.yml \| grep -vE '@[0-9a-f]{40}'` | No output (checked 2026-11-23) |
-| Every scanner and tool image pinned by digest | `grep -nE '_IMAGE=' scripts/ci/*.sh scripts/security/*.sh` | Every line has `@sha256:`, except the two `APP_IMAGE` tags, which are built locally (exception E2) |
+| Every scanner and tool image pinned by digest | `grep -nE '_IMAGE=' scripts/ci/*.sh scripts/security/*.sh` | Every line has `@sha256:`, except the two `APP_IMAGE` tags, which are built locally; the cluster only runs the app image by digest, signed by the deploy (Kyverno `verify-docvault-image`) |
 | kind, kubectl, Kyverno checksums | `grep -nE '_SHA256=' scripts/ci/deploy.sh` | Unchanged from the reviewed commit |
 | Workflow token | `gh api 'repos/{owner}/{repo}/actions/permissions/workflow'` | `default_workflow_permissions: read`; `ci.yml` sets `contents: read` |
 | Who changed what | `git log -p origin/main -- .github/workflows scripts/ci` | Each change came through a reviewed pull request |
