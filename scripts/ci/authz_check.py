@@ -24,7 +24,12 @@ The admin account is not used: its sign-in may need a second factor.
 
 Usage:
     SEED_PASSWORD=... python3 scripts/ci/authz_check.py \
-        [--base-url http://127.0.0.1:18000] [--urls FILE] [--report FILE.json]
+        [--base-url https://127.0.0.1:18000] [--cacert CA.crt] [--urls FILE] \
+        [--report FILE.json]
+
+Over HTTPS the server's certificate is always checked: against --cacert (the
+kind cluster's CA, ~/.cache/docvault/clusters/<cluster>/ca.crt), or else the
+system's CAs, which honour SSL_CERT_FILE.
 
 Only the standard library is used, so it runs wherever dast.sh runs. When
 GITHUB_STEP_SUMMARY is set, the result table is written there too.
@@ -38,7 +43,9 @@ import json
 import os
 import re
 import secrets
+import ssl
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -66,6 +73,9 @@ SIGNED_IN_PAGES = {"/documents", "/account"}
 DOCUMENT = re.compile(r"^/documents/(\d+)(/download|/preview)?$")
 # Requests made while collecting alice's URLs, at most.
 MAX_URLS = 500
+# The sign-in throttle locks a username for 300 s (app/login_throttle.py).
+LOCK_WAIT_SECONDS = 330
+LOCK_POLL_SECONDS = 15
 
 TOKEN_FIELD = re.compile(r'name="csrf_token" value="([^"]*)"')
 LINK = re.compile(r'href="([^"]+)"')
@@ -98,11 +108,15 @@ class Response:
 class Client:
     """One browser: its own cookies, and the CSRF token of its forms."""
 
+    # Certificate checks for HTTPS; main() sets it from --cacert.
+    tls = ssl.create_default_context()
+
     def __init__(self, base_url: str, name: str) -> None:
         self.base_url = base_url
         self.name = name
         self.opener = urllib.request.build_opener(
-            urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()), NoRedirect()
+            urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()), NoRedirect(),
+            urllib.request.HTTPSHandler(context=self.tls),
         )
         self.csrf_token: str | None = None
 
@@ -151,6 +165,21 @@ class Client:
 def sign_in(base_url: str, username: str, password: str) -> Client:
     client = Client(base_url, username)
     response = client.post("/login", {"username": username, "password": password})
+    # ZAP's active scan sends alice's username with injected passwords to the
+    # sign-in form, and wrong current passwords to her account forms. Both
+    # count as failed sign-ins (O2), so the throttle may have locked her for
+    # up to 300 s. That is the app working as designed: wait for the lock to
+    # end rather than skip the test.
+    waited = 0
+    while response.status == 429 and waited < LOCK_WAIT_SECONDS:
+        if not waited:
+            print(f"Note: {username} is locked by the sign-in throttle (O2), "
+                  "most likely by ZAP's attacks on the sign-in and account forms; waiting for the lock to end.")
+        time.sleep(LOCK_POLL_SECONDS)
+        waited += LOCK_POLL_SECONDS
+        response = client.post("/login", {"username": username, "password": password})
+    if waited and response.status != 429:
+        print(f"Note: {username} could sign in again after {waited} s.")
     if response.status not in (302, 303) or not response.location.endswith("/documents"):
         raise SetupError(f"could not sign in as {username}: HTTP {response.status}")
     return client
@@ -442,7 +471,8 @@ def table(results: list[Result]) -> list[str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--base-url", default="http://127.0.0.1:18000")
+    parser.add_argument("--base-url", default="https://127.0.0.1:18000")
+    parser.add_argument("--cacert", help="CA certificate to check the server's certificate against")
     parser.add_argument("--urls", action="append", default=[],
                         help="file of extra URLs alice may open, one per line (ZAP's export)")
     parser.add_argument("--report", help="write every result to this JSON file")
@@ -458,6 +488,8 @@ def main() -> int:
     if not password:
         print("Set SEED_PASSWORD.", file=sys.stderr)
         return 2
+    if args.cacert:
+        Client.tls = ssl.create_default_context(cafile=args.cacert)
 
     try:
         results, url_count = run(base_url, password, args.urls)

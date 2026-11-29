@@ -12,6 +12,8 @@ spec:
   selector:
     app: docvault
   ports:
-    - port: 8000
+    # HTTPS: the app serves TLS itself.
+    - name: https
+      port: 8000
       targetPort: 8000
       nodePort: 30080

@@ -1,8 +1,8 @@
 # Supply-chain admission policies. Together they make sure that what runs in
-# the docvault namespace is what this deploy built or approved: every image
-# comes from the cluster's local registry and is referenced by digest, and
-# the DocVault image must also carry a signature and a signed SBOM made with
-# this deploy's key.
+# the docvault namespace, and in the security dashboard's namespaces, is what
+# this deploy built or approved: every image comes from the cluster's local
+# registry and is referenced by digest, and the DocVault image must also
+# carry a signature and a signed SBOM made with this deploy's key.
 #
 # Two values only exist at deploy time, so scripts/ci/deploy.sh fills them in
 # when it applies this file, and refuses to apply it if one is left:
@@ -82,7 +82,8 @@ metadata:
     policies.kyverno.io/description: >-
       A tag can be moved to another image after review; a digest cannot.
       Images must also come from the cluster's registry, where deploy.sh put
-      only the signed DocVault image and the pinned PostgreSQL image.
+      only the signed DocVault image and the pinned PostgreSQL, Loki, Alloy
+      and Grafana images.
 spec:
   background: true
   rules:
@@ -91,12 +92,13 @@ spec:
         any:
           - resources:
               kinds: ["Pod"]
-              namespaces: ["docvault"]
+              namespaces: ["docvault", "monitoring", "log-collector"]
       validate:
         failureAction: Enforce
         message: >-
-          Images in the docvault namespace must come from
-          docvault-registry:5000 and be referenced by digest (@sha256:...).
+          Images in the docvault, monitoring and log-collector namespaces must
+          come from docvault-registry:5000 and be referenced by digest
+          (@sha256:...).
         pattern:
           spec:
             =(initContainers):
