@@ -33,7 +33,7 @@ spec:
         - protocol: TCP
           port: 53
 ---
-# Users reach the app on its HTTP port; the app reaches only the database.
+# Users reach the app on its HTTPS port; the app reaches only the database.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

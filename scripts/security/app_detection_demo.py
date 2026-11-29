@@ -5,8 +5,11 @@ Usage, against Docker Compose:
         python scripts/security/app_detection_demo.py \\
         --base-url http://127.0.0.1:8000 --logs "docker compose logs app"
 
-Against the kind cluster, use --base-url http://127.0.0.1:18000 and
+Against the kind cluster, which serves HTTPS, use
+--base-url https://127.0.0.1:18000 --cacert ~/.cache/docvault/clusters/docvault/ca.crt
 --logs "<kubectl> --context kind-docvault -n docvault logs deploy/docvault -c app".
+The certificate is always checked: against --cacert, or else the system's
+CAs (SSL_CERT_FILE is honoured).
 
 Every trigger is harmless: wrong passwords, a cookie signed with a made-up
 key, requests for documents that don't exist, and a member opening an admin
@@ -19,6 +22,7 @@ import json
 import os
 import re
 import shlex
+import ssl
 import subprocess
 import sys
 import time
@@ -38,8 +42,12 @@ TOKEN_FIELD = re.compile(r'name="csrf_token" value="([^"]*)"')
 
 
 class FormClient(httpx.Client):
+    # Certificate checks for HTTPS: True is httpx's default; main() sets a
+    # context trusting --cacert.
+    tls_verify: ssl.SSLContext | bool = True
+
     def __init__(self, base_url: str) -> None:
-        super().__init__(base_url=base_url, timeout=30)
+        super().__init__(base_url=base_url, timeout=30, verify=self.tls_verify)
         self.csrf_token: str | None = None
 
     def post(self, url, *, data=None, **kwargs):
@@ -106,10 +114,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--base-url", default="http://127.0.0.1:8000")
     parser.add_argument("--logs", required=True, help="command that prints the app's logs")
+    parser.add_argument("--cacert", help="CA certificate to check the server's certificate against")
     args = parser.parse_args()
 
     if urlparse(args.base_url).hostname not in ("127.0.0.1", "localhost"):
         sys.exit("Refusing to run: the target must be this machine.")
+    if args.cacert:
+        FormClient.tls_verify = ssl.create_default_context(cafile=args.cacert)
 
     since = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime())
     run_id = uuid.uuid4().hex[:8]

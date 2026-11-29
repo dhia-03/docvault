@@ -267,6 +267,17 @@ def test_f03_security_headers(login, path):
     assert response.headers.get("x-content-type-options") == "nosniff"
 
 
+def test_hsts_only_over_https(app_instance):
+    # The kind cluster serves HTTPS; Docker Compose serves plain HTTP for local
+    # development and must not tell the browser to require HTTPS.
+    with TestClient(app_instance, base_url="https://testserver") as https_client:
+        assert https_client.get("/healthz").headers.get(
+            "strict-transport-security"
+        ) == "max-age=31536000"
+    with TestClient(app_instance, base_url="http://testserver") as http_client:
+        assert "strict-transport-security" not in http_client.get("/healthz").headers
+
+
 # F04: path traversal
 
 
