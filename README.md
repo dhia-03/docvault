@@ -40,6 +40,18 @@ docker compose up -d --build
 
 The application listens on `127.0.0.1` at the port set by `APP_PORT`. To deploy it to a throwaway Kubernetes cluster with Kyverno and Falco, as CI does, see [deploy/README.md](deploy/README.md). The demo accounts are `admin`, `alice`, `bob` and `auditor`, and they all use `SEED_PASSWORD`. The admin pages require two-factor authentication: the first time, `admin` is sent to the Account page to add the account to an authenticator app (any TOTP app), and later sign-ins ask for its code. Stop it with `docker compose down`.
 
+## Live demo
+
+One command deploys DocVault to a throwaway kind cluster over HTTPS and shows, step by step, that the planted flaws are fixed, that Kyverno refuses a root pod and an unsigned image, and that the app's alerts and Falco's alerts fire and reach the security dashboard:
+
+```bash
+scripts/demo.sh              # waits for Enter before each step; --no-pause to run straight through
+scripts/demo.sh --with-dast  # also the authenticated ZAP scan and the access control test (about 7 more minutes)
+scripts/ci/deploy.sh down    # delete the cluster afterwards (or pass --down)
+```
+
+It reads the passwords from `.env` and prints none of them. A first run takes about 10 minutes, mostly downloading images; a run on an existing cluster about 5.
+
 ## Security checks
 
 Every push to `main` and every pull request runs the scanners below. Run the same checks locally with Docker:
