@@ -16,6 +16,10 @@ from app.models import User
 
 SESSION_COOKIE = "docvault_session"
 SESSION_MAX_AGE_SECONDS = 8 * 60 * 60
+# Between the password and the two-factor code: proves the password was
+# right, for a few minutes, but is not a session.
+MFA_PENDING_COOKIE = "docvault_mfa_pending"
+MFA_PENDING_MAX_AGE_SECONDS = 5 * 60
 
 hasher = PasswordHasher()
 
@@ -30,8 +34,22 @@ def session_serializer() -> URLSafeTimedSerializer:
     return URLSafeTimedSerializer(signing_key(), salt="session")
 
 
+@cache
+def pending_serializer() -> URLSafeTimedSerializer:
+    """Signs the "password checked, code pending" token.
+
+    A different salt from the session's, so neither token is accepted in
+    place of the other.
+    """
+    return URLSafeTimedSerializer(signing_key(), salt="mfa-pending")
+
+
 class NotAuthenticated(Exception):
     """Raised when a page requires a signed-in user."""
+
+
+class MfaRequired(Exception):
+    """Raised when an administrator's session has not passed two-factor authentication."""
 
 
 def hash_password(password: str) -> str:
@@ -45,10 +63,38 @@ def verify_password(password_hash: str, password: str) -> bool:
         return False
 
 
-def create_session(user: User) -> str:
+def create_session(user: User, mfa: bool = False) -> str:
     # "sv" ties the cookie to the user's current session version: raising the
     # version (revoke sessions, password change, disable) invalidates it.
-    return session_serializer().dumps({"uid": user.id, "sv": user.session_version})
+    # "mfa" records that this sign-in passed a two-factor code.
+    return session_serializer().dumps(
+        {"uid": user.id, "sv": user.session_version, "mfa": mfa}
+    )
+
+
+def create_pending(user: User) -> str:
+    return pending_serializer().dumps({"uid": user.id, "sv": user.session_version})
+
+
+def pending_user(request: Request, db: Session) -> User | None:
+    """The user whose password was checked and who still owes a code, if any."""
+    token = request.cookies.get(MFA_PENDING_COOKIE)
+    if not token:
+        return None
+    try:
+        data = pending_serializer().loads(token, max_age=MFA_PENDING_MAX_AGE_SECONDS)
+    except BadSignature:
+        return None
+    user = db.get(User, data.get("uid"))
+    # Revoking sessions or disabling the account also cancels a pending sign-in.
+    if (
+        user is None
+        or user.disabled
+        or not user.totp_enabled
+        or data.get("sv") != user.session_version
+    ):
+        return None
+    return user
 
 
 def current_user(request: Request, db: Session = Depends(get_db)) -> User:
@@ -80,6 +126,7 @@ def current_user(request: Request, db: Session = Depends(get_db)) -> User:
         raise NotAuthenticated
     # Lets the error handler in main.py name the user behind a refused request.
     request.state.user = user
+    request.state.mfa = data.get("mfa") is True
     return user
 
 
@@ -95,3 +142,16 @@ def require_role(*roles: str) -> Callable[[User], User]:
         return user
 
     return check
+
+
+def require_admin(request: Request, user: User = Depends(require_role("admin"))) -> User:
+    """For the admin pages: an administrator whose sign-in passed a two-factor code.
+
+    The role is checked first, so a member still gets 403 and alert DV-A4.
+    An administrator without it is sent to /account to turn it on (see the
+    MfaRequired handler in main.py); the rest of the app stays open to them.
+    """
+    if not (user.totp_enabled and request.state.mfa):
+        security_events.mfa_required(user.username, client_ip(request), request.url.path)
+        raise MfaRequired
+    return user
