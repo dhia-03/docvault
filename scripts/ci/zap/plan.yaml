@@ -42,6 +42,21 @@ env:
     progressToStdout: true
 
 jobs:
+  # False positive, recorded as exception E3 in docs/security-policy.md.
+  # On the account forms, current_password only goes to Argon2's
+  # verify_password, never to SQL. ZAP's boolean SQL injection test compares
+  # two responses; its own wrong guesses trip the login lock (O2) between
+  # them, so one page says "wrong password" and the next "too many attempts",
+  # which ZAP reads as an injection. Only this rule, path and parameter are
+  # filtered; every other SQL injection finding still blocks.
+  - type: alertFilter
+    alertFilters:
+      - ruleId: 40018
+        newRisk: "False Positive"
+        url: "${DAST_TARGET}/account/.*"
+        urlRegex: true
+        parameter: "current_password"
+
   - type: passiveScan-config
     parameters:
       maxAlertsPerRule: 10

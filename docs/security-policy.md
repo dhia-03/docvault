@@ -31,6 +31,7 @@ An exception is allowed only when all of these are recorded in the register belo
 | --- | --- | --- | --- |
 | Real secret | No | None | Revoke it first, then purge it from history |
 | Secret false positive | Yes, by fingerprint | Reviewed before final submission | The value is confirmed not to be a credential |
+| ZAP false positive | Yes, filtered by rule, path and parameter in the ZAP plan | Reviewed before final submission | The code path is read and shown not to be vulnerable; the filter is as narrow as possible |
 | Critical, fix available | No | None | Upgrading is cheaper than accepting the risk |
 | Critical, no fix available | Yes | 7 days | Enough time to mitigate or replace the component, while keeping the exposure short |
 | High | Yes | 14 days | Allows for an upgrade that breaks compatibility, provided a compensating control is in place |
@@ -42,7 +43,13 @@ Each exception is approved by a team member other than its author, normally M2 (
 
 ## Exception register
 
-No exception is open.
+Open exceptions:
+
+| ID | Finding | Reason | Compensating control | Owner | Expires |
+| --- | --- | --- | --- | --- | --- |
+| E3 | ZAP rule 40018 (SQL Injection), `POST /account/*`, parameter `current_password`: false positive | The value only goes to Argon2's `verify_password`, never to SQL (`own_password_error` in `main.py`). ZAP's own wrong guesses trip the login lock (O2) between its two boolean probes, so the two pages differ ("wrong password" then "too many attempts") and ZAP reads that as an injection (CI run on PR #23, 2026-11-29) | The filter covers only this rule, path and parameter; every other SQL injection finding still blocks; Semgrep and the tests cover the query code | M3 (DAST) | Final submission |
+
+Closed exceptions:
 
 | ID | Finding | Closed | How |
 | --- | --- | --- | --- |
