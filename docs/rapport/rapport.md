@@ -2,7 +2,7 @@
 
 **Rapport final du projet DevSecOps**
 
-> **État du brouillon (2026-11-24).** Tous les chapitres sont rédigés à partir des documents et des résultats du dépôt, y compris les travaux du 2026-11-24 (O1 à O3, contrôles de compte, Dependabot, protection de `secure`, exercices). Ne restent, aux endroits marqués **[À compléter]**, que les informations que seule l'équipe peut fournir : la date de remise, l'attribution des rôles M1 à M4 (§2.1), l'Annexe A (§2.2), les fiches Annexe B (§2.5, [modèle](annexe-b-modele.md)), les captures (§6.5, Annexe C), la décision sur le support GitHub (§10.4) et la validation de l'usage de l'IA (§14.4). Ce bloc est à retirer avant la remise.
+> **État du brouillon (2026-11-24).** Tous les chapitres sont rédigés à partir des documents et des résultats du dépôt, y compris les travaux du 2026-11-24 (O1 à O3, contrôles de compte, Dependabot, protection de `secure`, exercices) et les huit améliorations du 2026-11-29 (chapitre 15). Ne restent, aux endroits marqués **[À compléter]**, que les informations que seule l'équipe peut fournir : la date de remise, l'attribution des rôles M1 à M4 (§2.1), l'Annexe A (§2.2), les fiches Annexe B (§2.5, [modèle](annexe-b-modele.md)), les captures (§6.5, Annexe C), la décision sur le support GitHub (§10.4) et la validation de l'usage de l'IA (§14.4). Ce bloc est à retirer avant la remise.
 
 | | |
 | --- | --- |
@@ -11,7 +11,7 @@
 | Référence | Cahier des charges du projet DevSecOps |
 | Équipe | Chaima Khaalsi, Sourour Kraiem, Dhia Medhioub, Rania Khalfet |
 | Dépôt | `dhia-03/docvault` sur GitHub (public depuis le 2026-11-22) |
-| Version du rapport | 2026-11-24 |
+| Version du rapport | 2026-11-29 |
 | Date de remise | Voir l'encadré ci-dessous |
 
 > **[À compléter]** Date de remise du rapport (et année universitaire si elle doit figurer sur la page de garde). Le cahier des charges ne contient pas les sections 7 et 8, et la date n'était pas connue au 2026-11-23 ([DEVELOPMENT_PROGRESS.md](../DEVELOPMENT_PROGRESS.md#open-questions)).
@@ -31,10 +31,11 @@ Ce qui est en place et démontré :
 - **La démonstration « révoquer puis purger »** de la clé de signature F05 : révocation, vérification (session forgée refusée, HTTP 303), purge de l'historique, puis vérification dans un clone neuf (0 occurrence, Gitleaks propre).
 - **Une détection à l'exécution en deux couches** : quatre alertes applicatives (DV-A1 à DV-A4) et quatre règles Falco (DV-R1 à DV-R4). Chaque règle est déclenchée et vérifiée à chaque run CI.
 - **Un plan de réponse aux incidents** avec sept playbooks, des niveaux de sévérité et un modèle de revue post-incident.
+- **Huit améliorations après `v1-secure`** ([chapitre 15](#15-améliorations-après-la-version-v1-secure)) : règles Semgrep propres à DocVault, exécution nocturne, test de contrôle d'accès entre utilisateurs dans le DAST, double authentification des administrateurs, images signées avec SBOM vérifiées par Kyverno, HTTPS dans le cluster, tableau de bord de sécurité et démonstration en une commande. Les tester ensemble a révélé une faille de déni de service (D2) et un scan ZAP qui se bloquait lui-même.
 
 Nous avons aussi corrigé les trois faiblesses découvertes en chemin (CSRF, limitation des connexions, limites de téléversement), ajouté les contrôles de compte dont la réponse aux incidents avait besoin, activé Dependabot, et exercé deux playbooks du plan de réponse.
 
-Notre principal constat : les outils statiques ne trouvent que 4 failles sur 7. ZAP en trouve deux de plus (F03, F04), et seule la suite de tests trouve F01. Un pipeline vert ne prouve donc pas que l'application est sûre. Le [chapitre 13](#13-réflexion-critique-et-limites) détaille ce que nos contrôles ne prouvent pas.
+Notre principal constat : les outils statiques ne trouvent que 4 failles sur 7. ZAP en trouve deux de plus (F03, F04), et seule la suite de tests trouvait F01. Depuis, le test de contrôle d'accès du DAST et une règle Semgrep propre à DocVault la trouvent aussi, mais ils ont été écrits une fois la faille connue. Un pipeline vert ne prouve donc pas que l'application est sûre. Le [chapitre 13](#13-réflexion-critique-et-limites) détaille ce que nos contrôles ne prouvent pas.
 
 ---
 
@@ -75,7 +76,8 @@ Ce tableau reprend les huit exigences obligatoires (le « socle ») et les exige
 12. [Plan de réponse aux incidents](#12-plan-de-réponse-aux-incidents)
 13. [Réflexion critique et limites](#13-réflexion-critique-et-limites)
 14. [Déclaration d'usage de l'IA](#14-déclaration-dusage-de-lia)
-15. [Conclusion et perspectives](#15-conclusion-et-perspectives)
+15. [Améliorations après la version `v1-secure`](#15-améliorations-après-la-version-v1-secure)
+16. [Conclusion et perspectives](#16-conclusion-et-perspectives)
 - [Annexe A : glossaire](#annexe-a--glossaire)
 - [Annexe B : preuves et runs CI](#annexe-b--preuves-et-runs-ci)
 - [Annexe C : captures d'écran à réaliser](#annexe-c--captures-décran-à-réaliser)
@@ -616,6 +618,8 @@ Le même résultat a été obtenu en local sur un cluster kind neuf le 2026-11-2
 
 ### 7.6 Exceptions Checkov E1 et E2
 
+> **Mise à jour du 2026-11-29 :** E1 et E2 sont fermées. `deploy.sh` démarre un registre local pour le cluster ; les deux charges en tirent leurs images avec `Always`, et l'image applicative y est poussée, signée et référencée par son empreinte ([§15](#15-améliorations-après-la-version-v1-secure)). Checkov ne signale plus aucun échec ni aucune exception sur les manifests de l'application. Le texte ci-dessous décrit la situation au 2026-11-25.
+
 Après le durcissement, Checkov ne signale plus aucun échec, avec deux exceptions consignées dans le [registre des exceptions](../security-policy.md#exception-register). Les deux viennent de l'absence de registre d'images.
 
 | ID | Contrôle | Raison | Contrôle compensatoire | Responsable | Expiration |
@@ -696,7 +700,8 @@ Le résultat a d'abord été obtenu en local sur Docker Compose le 2026-11-23, a
 
 ### 8.5 Ce que le DAST ne couvre pas
 
-- ZAP scanne avec un seul utilisateur (`alice`). Il ne teste pas l'accès entre utilisateurs et ne peut donc pas trouver F01.
+- ZAP scanne avec un seul utilisateur (`alice`). Il ne teste pas l'accès entre utilisateurs et ne peut donc pas trouver F01. Depuis le 2026-11-29, le test de contrôle d'accès qui le suit rejoue les URL d'alice avec d'autres utilisateurs et trouve F01 ([§15](#15-améliorations-après-la-version-v1-secure)).
+- Les attaques de ZAP verrouillent son propre utilisateur (O2). Avant le 2026-11-29, ZAP pouvait alors s'arrêter en silence et produire un rapport partiel ou vide ([§15.3](#153-ce-que-les-tests-densemble-ont-révélé)).
 - ZAP n'a pas signalé la XSS stockée dans les titres, seulement la réfléchie et la DOM.
 - ZAP ne teste que les pages et les entrées qu'il atteint, dans les limites de durée du plan.
 - L'environnement est un cluster kind jetable, pas un déploiement final. Les écarts de durcissement entre les deux ne sont pas testés.
@@ -1073,7 +1078,7 @@ Un pipeline vert ne veut pas dire que DocVault est sûre. Ce chapitre rassemble 
 ### 13.1 Ce que les scanners ne voient pas
 
 - **Les outils statiques ne trouvent que 4 failles sur 7.** Semgrep a manqué F03 (XSS) et F04 (traversée), à toutes les sévérités, avec les jeux de règles actuels. ZAP les a trouvées.
-- **F01 est invisible aux scanners.** C'est une faille de logique métier : Semgrep ne sait pas quelles routes demandent un contrôle, et ZAP scanne avec un seul utilisateur. Seuls les tests à deux utilisateurs la couvrent. Une autre faille de contrôle d'accès, non plantée, échapperait de la même façon à nos outils si aucun test ne la vise.
+- **F01 est invisible aux scanners.** C'est une faille de logique métier : Semgrep ne sait pas quelles routes demandent un contrôle, et ZAP scanne avec un seul utilisateur. Seuls les tests à deux utilisateurs la couvraient ; depuis le 2026-11-29, le test de contrôle d'accès du DAST et une règle Semgrep écrite pour DocVault aussi. Une autre faille de contrôle d'accès, non plantée, échapperait de la même façon à nos outils si aucun test ne la vise.
 - **ZAP a manqué la XSS stockée** dans les titres de documents, et n'a pas testé l'accès entre utilisateurs.
 - **Les règles Semgrep `WARNING` et `INFO` ne sont pas bloquantes.** C'est pourtant une règle `WARNING` qui a révélé O1 (CSRF).
 - **Les jeux de règles Semgrep ne sont pas épinglés** : ils sont téléchargés au moment du scan, donc les résultats peuvent changer d'un run à l'autre, alors que l'image Semgrep, elle, est épinglée.
@@ -1083,20 +1088,20 @@ Un pipeline vert ne veut pas dire que DocVault est sûre. Ce chapitre rassemble 
 ### 13.2 Seuils et exceptions
 
 - Le seuil Checkov « tout échec » inclut des contrôles de bonne pratique plutôt que de sécurité (sondes de vivacité, par exemple). Nous avons choisi de le garder et de consigner des exceptions plutôt que de l'abaisser.
-- **Les exceptions E1 et E2** existent parce qu'il n'y a pas de registre d'images. Elles sont compensées (images construites et scannées dans le même job, PostgreSQL épinglé par empreinte), mais elles expirent au rendu final et la politique interdit qu'une exception reste ouverte à ce moment.
+- **Les exceptions E1 et E2**, dues à l'absence de registre d'images, sont fermées depuis le 2026-11-29 (registre local et image signée). Une seule exception reste ouverte : **E3**, un faux positif ZAP filtré pour une seule règle, un chemin et un paramètre ([§15.3](#153-ce-que-les-tests-densemble-ont-révélé)).
 - Les exceptions sont déclarées par des annotations dans les manifests. Quiconque peut modifier un manifest peut en ajouter une : seule la revue de la pull request l'empêche, et `main` exige 0 approbation.
 - La politique de sécurité indique que, dans un projet à une personne, l'auteur approuve aussi ses propres exceptions. Avec quatre membres, cette séparation des tâches reste à organiser (voir les incohérences signalées).
 
 ### 13.3 Choix d'architecture du pipeline
 
 - **Le job de déploiement n'attend pas les contrôles statiques** ([§6.6](#66-choix-le-job-de-déploiement-nattend-pas-les-contrôles-statiques)). Ce choix permet le DAST de la version vulnérable, exigé par le cahier des charges. En contrepartie, du code qui échoue aux contrôles statiques est quand même construit et exécuté sur le runner. Le risque est limité par l'isolation du runner, l'absence de registre et de secret stocké, et le jeton en lecture seule.
-- **Pas de signature d'image, pas de registre.** L'intégrité de l'image repose sur le fait qu'elle est construite dans le même job que celui qui la déploie. Un vrai déploiement demanderait un registre, des empreintes et une signature.
-- **Protection de branche.** `main` exige 0 approbation : un membre peut fusionner seul dès que les contrôles passent. Un seul compte est administrateur du dépôt. `secure` n'est pas protégée, et les pull requests de correction y ont été fusionnées avec des contrôles en échec (attendus, mais non bloqués).
+- **Signature d'image limitée au déploiement.** Depuis le 2026-11-29, l'image est poussée dans un registre local, signée et admise par Kyverno seulement si la signature et l'empreinte correspondent. La clé change à chaque déploiement : la signature ne prouve ni l'auteur ni le commit d'origine.
+- **Protection de branche.** `main` exige 0 approbation : un membre peut fusionner seul dès que les contrôles passent. Un seul compte est administrateur du dépôt. `secure` n'était pas protégée au moment des corrections, qui y ont été fusionnées avec des contrôles en échec (attendus, mais non bloqués) ; elle est protégée depuis le 2026-11-24, avec les mêmes sept contrôles que `main`.
 
 ### 13.4 Environnement de test
 
 - **Tests sur SQLite, production sur PostgreSQL.** La suite pytest vérifie la logique des requêtes, pas le comportement propre à PostgreSQL. `run_all.py` et ZAP visent la vraie base, mais ne sont pas des tests unitaires.
-- **Pas de HTTPS en local ni en CI.** Compose et kind tournent en HTTP avec `SESSION_COOKIE_SECURE=false`. Le drapeau `Secure` du cookie n'est donc jamais exercé, et les cookies ne sont pas protégés en transit dans ces environnements.
+- **HTTPS dans le cluster seulement.** Depuis le 2026-11-29, kind (en local et en CI) sert l'application en HTTPS, avec le cookie `Secure` et HSTS, mais l'autorité de certification est créée à chaque déploiement et n'est connue d'aucun navigateur. Docker Compose reste en HTTP.
 - **kind, pas Minikube, et pas de déploiement final.** Kyverno et les politiques réseau ne sont testés que sur kind. L'application effective des politiques réseau dépend du plugin réseau du cluster. Le scan ZAP vise un cluster jetable : les écarts avec un déploiement réel ne sont pas testés.
 - **Une seule réplique.** Les compteurs de détection en mémoire n'auraient plus de sens avec plusieurs répliques, et la disponibilité n'est pas traitée.
 - **Kyverno** ne publie pas de somme de contrôle pour `install.yaml` en v1.19.2 : `deploy.sh` vérifie une SHA-256 enregistrée au premier téléchargement, ce qui prouve seulement que le fichier n'a pas changé depuis. Les politiques utilisent le format `kyverno.io/v1 ClusterPolicy`, marqué obsolète par Kyverno 1.19 au profit des politiques CEL.
@@ -1110,7 +1115,7 @@ Un pipeline vert ne veut pas dire que DocVault est sûre. Ce chapitre rassemble 
 
 ### 13.6 Détection et réponse
 
-- Les alertes ne sont ni centralisées, ni conservées, ni transmises à quelqu'un : elles disparaissent avec le pod, et quelqu'un doit regarder. L'observabilité « Prometheus, Loki, Grafana » prévue sur la figure d'architecture n'a pas été réalisée.
+- Depuis le 2026-11-29, un tableau de bord (Loki, Alloy, Grafana) rassemble les alertes de l'application et de Falco et les garde après un redémarrage de l'application. Elles ne sont toujours transmises à personne : quelqu'un doit regarder. Loki garde ses données sur le disque de son pod, et le tableau de bord n'est pas installé en CI.
 - Le journal d'audit est incomplet (pas d'adresse client, pas d'identifiant de corrélation, pas de trace des consultations, aperçus ni refus) et non infalsifiable : il est dans la base que le compte applicatif peut modifier. La page `/audit` ne montre que les 200 dernières entrées.
 - Le plan de réponse n'a été exercé que par deux exercices techniques scriptés par l'IA ([§12.5](#125-exercices)). Ils prouvent que les détections et les commandes fonctionnent, pas que l'équipe sait réagir sous pression : une répétition par l'équipe reste à faire. Deux commandes restent « non testées ».
 - Les délais de réponse sont des objectifs « au mieux » pour une équipe d'étudiants sans astreinte.
@@ -1128,7 +1133,7 @@ Le cahier des charges exige de déclarer tout usage d'outils d'IA, ce qu'ils ont
 
 ### 14.1 Outil
 
-**Claude Code** (Anthropic), avec le modèle **Claude Opus 5.5**. Certaines parties ont été confiées à des sous-agents Claude Code à partir d'une consigne écrite, puis relues et corrigées : la suite pytest, la détection Falco (règles DV-R1 à DV-R4 et démonstration) et le plan de réponse aux incidents.
+**Claude Code** (Anthropic), avec le modèle **Claude Opus 5.5**. Certaines parties ont été confiées à des sous-agents Claude Code à partir d'une consigne écrite, puis relues et corrigées : la suite pytest, la détection Falco (règles DV-R1 à DV-R4 et démonstration), le plan de réponse aux incidents et, le 2026-11-29, quatre des améliorations du chapitre 15 (chaîne d'approvisionnement, double authentification, test de contrôle d'accès, HTTPS et tableau de bord).
 
 ### 14.2 Ce que l'IA a produit
 
@@ -1143,7 +1148,8 @@ Le journal compte 20 entrées, du 2026-11-09 au 2026-11-23. En résumé :
 | Corrections | Les sept corrections, les exceptions E1 et E2, le script de purge et la documentation F05 |
 | Tests | Suite pytest (sous-agent), puis tests de détection |
 | Détection et réponse | Événements et alertes applicatives, règles et démonstration Falco (sous-agent), plan de réponse (sous-agent) |
-| Rapport | Le présent rapport a été rédigé par Claude Code (Claude Opus 5.5) le 2026-11-24, à partir des documents du dépôt |
+| Améliorations (2026-11-29) | Les huit améliorations du chapitre 15, dont quatre par des sous-agents, et la correction des problèmes révélés en les testant ensemble |
+| Rapport | Le présent rapport a été rédigé par Claude Code (Claude Opus 5.5) le 2026-11-24 et complété le 2026-11-29, à partir des documents du dépôt |
 
 ### 14.3 Comment les productions ont été validées
 
@@ -1166,9 +1172,48 @@ Le journal déclare désormais aussi les corrections d'O1 à O3, les contrôles 
 
 ---
 
-## 15. Conclusion et perspectives
+## 15. Améliorations après la version `v1-secure`
 
-### 15.1 Bilan
+Après le tag `v1-secure` (2026-11-25), nous avons ajouté huit améliorations qui répondent à des limites du [chapitre 13](#13-réflexion-critique-et-limites) et aux perspectives de la première version. Elles sont regroupées dans la branche `integrate/additions` (pull request #26 vers `secure`) et ont été vérifiées ensemble le 2026-11-29 sur un cluster kind neuf servi en HTTPS.
+
+### 15.1 Vue d'ensemble
+
+| # | Amélioration | Limite traitée | Preuve |
+| --- | --- | --- | --- |
+| 1 | Règles Semgrep propres à DocVault ([scripts/ci/semgrep/](../../scripts/ci/semgrep/)), avec leurs tests | Les jeux de règles publics manquent F01, F03 et F04 | `semgrep --test` : 4 sur 4 ; sur `v0-vulnerable`, exactement les 7 emplacements plantés ; 0 sur `main` |
+| 2 | Exécution nocturne de tout le pipeline sur `main` (02:17 UTC) | Une vulnérabilité publiée pour du code inchangé n'était vue qu'au prochain push | `schedule` dans [ci.yml](../../.github/workflows/ci.yml) ; GitHub prévient le propriétaire en cas d'échec |
+| 3 | Test de contrôle d'accès après ZAP ([authz_check.py](../../scripts/ci/authz_check.py)) | ZAP scanne avec un seul utilisateur et ne voit pas F01 | Version vulnérable : 54 constats (F01, et l'aperçu de F04) ; version corrigée : 104 contrôles réussis |
+| 4 | Double authentification (TOTP) pour les administrateurs ([mfa.py](../../backend/app/mfa.py), migration `0004`) | T01 : un mot de passe d'administrateur deviné ou volé suffisait | 102 tests pytest au total, dont : une session d'administrateur ouverte sans code est refusée sur les pages d'administration, un code déjà utilisé est refusé ([test_mfa.py](../../backend/tests/test_mfa.py)) |
+| 5 | Chaîne d'approvisionnement : registre local, SBOM (syft), signature de l'image et attestation du SBOM (cosign), politiques Kyverno `verify-docvault-image` et `require-image-digest` | Exceptions E1 et E2 ; A08 (intégrité) | À chaque déploiement : image non signée refusée, image signée admise ; Checkov : 0 échec, E1 et E2 fermées |
+| 6 | HTTPS dans le cluster, avec une autorité de certification créée à chaque déploiement | Le drapeau `Secure` du cookie n'était jamais exercé | TLS 1.3 vérifié avec l'autorité du déploiement, refusé sans elle (curl, code 60) ; HTTP sans réponse ; cookie `Secure` et en-tête HSTS présents |
+| 7 | Tableau de bord de sécurité (Loki, Grafana Alloy, Grafana) | Alertes non centralisées, perdues avec le pod | [dashboard_check.py](../../scripts/security/dashboard_check.py) : chaque alerte DV-A et DV-R des démonstrations retrouvée dans Loki, en même nombre que dans les journaux des pods |
+| 8 | Démonstration en une commande pour la soutenance ([scripts/demo.sh](../../scripts/demo.sh)) | Une démonstration manuelle est longue et fragile | Cinq étapes réussies en 330 s sur un cluster existant : déploiement et contrôles d'admission, 0 faille sur 5 testées exploitable, DV-A1 à DV-A4, DV-R1 à DV-R4, tableau de bord |
+
+### 15.2 Choix et limites de chaque amélioration
+
+- **Règles Semgrep.** Elles repèrent une route qui charge un document sans vérifier l'accès (F01), le filtre Jinja `| safe` et un cookie sans `HttpOnly` (F03), et un chemin construit à partir d'un nom fourni par l'utilisateur (F04). Elles ont été écrites une fois les failles connues : elles protègent contre une régression, elles ne prouvent pas que ces failles étaient prévisibles.
+- **Test de contrôle d'accès.** Il se connecte en alice, bob et auditeur, crée des documents privés et partagés, puis rejoue chaque URL qu'alice peut ouvrir (y compris celles trouvées par ZAP) en bob, en auditeur et sans session. Il vérifie aussi que le partage, la modification et la suppression sont refusés aux autres. Il ne regarde que les codes HTTP et les listes de documents, seule alice possède des documents, et les pages d'administration ne sont pas rejouées (double authentification).
+- **Double authentification.** Elle ne concerne que les administrateurs. Un code ne sert qu'une fois (mise à jour atomique du dernier pas utilisé), et un autre administrateur peut la réinitialiser en cas de téléphone perdu ; le [plan de réponse](../incident-response-plan.md) a été complété en conséquence.
+- **Signature.** La clé est créée à chaque déploiement puis supprimée. La signature prouve que l'image admise est celle construite par ce déploiement, pas qui l'a construite ni à partir de quel commit. L'image PostgreSQL est copiée par empreinte, sans être signée ni scannée. Le registre local n'a ni TLS ni authentification ; il n'est joignable que depuis la machine et disparaît avec le cluster.
+- **HTTPS.** Le certificat ne couvre que `127.0.0.1` et les noms internes du cluster, et la clé privée de l'autorité est supprimée à la fin du déploiement. ZAP ne vérifie pas les certificats (c'est un proxy d'attaque) ; c'est acceptable parce que sa cible est fixée à `127.0.0.1`, et tous les autres clients vérifient le certificat. Docker Compose reste en HTTP pour le développement local. Un vrai déploiement demanderait une autorité publique (par exemple ACME avec cert-manager).
+- **Tableau de bord.** Alloy lit les journaux par l'API Kubernetes, avec un jeton que RBAC limite à la lecture des pods des namespaces `docvault` et `falco`. Son namespace est donc exclu de la seule politique qui interdit les jetons, et d'aucune autre. Grafana n'écoute que sur `127.0.0.1:13000`, avec un mot de passe créé à chaque déploiement, car les alertes contiennent des noms d'utilisateur et des adresses. Loki garde ses données sur le disque du pod, et le tableau de bord n'est pas installé en CI, pour garder le job court.
+
+### 15.3 Ce que les tests d'ensemble ont révélé
+
+Tester les améliorations ensemble, et non une par une, a révélé deux problèmes réels et deux problèmes d'outillage.
+
+- **D2 : épuisement de la mémoire par des connexions parallèles.** Chaque vérification de mot de passe (Argon2) utilise 64 Mio. Une douzaine de connexions erronées simultanées dépassaient la limite de 512 Mio, et Kubernetes tuait l'application. N'importe qui pouvait le faire sans compte. Nous l'avons trouvé parce que le scan ZAP faisait tomber l'application. Correction : au plus deux vérifications de mot de passe à la fois ; 20 connexions parallèles culminent désormais à 205 Mio ([registre, D2](../vulnerability-register.md#vulnerabilities-found-after-the-fixes)).
+- **ZAP se bloquait lui-même.** Ses attaques sur les formulaires de connexion et de compte verrouillaient alice, son propre utilisateur, par le verrouillage O2. Comme ZAP se connectait lui-même, il ne pouvait plus se reconnecter. Après trop d'échecs, il s'arrêtait et jetait ses résultats tout en annonçant un succès. Le contrôle « aucune alerte High » pouvait donc passer sur un rapport partiel, voire vide. Correction : `dast.sh` se connecte en alice avant le scan et donne ses cookies à ZAP (variables `ZAP_AUTH_HEADER`, limitées à `127.0.0.1`). ZAP ne reçoit plus le mot de passe, et une session ouverte reste valable pendant le verrouillage. Le contrôle échoue désormais aussi si le rapport est vide ou si ZAP n'a atteint aucune page de document. Avant la correction, l'araignée trouvait 7 URL ; après, 41 URL dont 31 pages de document, et alice a été verrouillée trois fois pendant le scan sans perdre sa session.
+- **Le test de contrôle d'accès ne pouvait plus se connecter après ZAP** (HTTP 429), pour la même raison. Il se connecte maintenant avant le scan et réutilise ces sessions.
+- **Faux positif ZAP sur `current_password`** : entre les deux requêtes de son test d'injection SQL booléenne, ZAP déclenchait le verrouillage, et les deux pages différaient. Il est filtré pour cette seule règle, ce chemin et ce paramètre, et consigné comme exception E3.
+
+Le principal enseignement : un contrôle de sécurité (le verrouillage O2) peut affaiblir silencieusement un autre contrôle (le DAST). Vérifier qu'un scan a vraiment tourné compte autant que son seuil. Les scans réalisés entre l'ajout d'O2 (2026-11-24) et cette correction ont peut-être couvert moins que ce qu'ils annonçaient, même si celui du 2026-11-24 sur kind a bien chargé 582 pages authentifiées.
+
+---
+
+## 16. Conclusion et perspectives
+
+### 16.1 Bilan
 
 Nous avons construit une application volontairement vulnérable, puis l'avons sécurisée étape par étape, en gardant une preuve de chaque résultat :
 
@@ -1183,17 +1228,16 @@ Nous avons construit une application volontairement vulnérable, puis l'avons s�
 
 Le principal enseignement est que chaque couche voit des choses différentes. Les outils statiques ont trouvé 4 failles sur 7, ZAP deux autres, et seule une suite de tests écrite pour notre logique métier a couvert la septième. Ce qui compte n'est pas un pipeline vert, mais la capacité à dire précisément ce que chaque contrôle prouve et ce qu'il ne prouve pas.
 
-### 15.2 Perspectives
+### 16.2 Perspectives
 
-Au-delà de ce qui est fait, les améliorations suivantes répondraient aux limites du [chapitre 13](#13-réflexion-critique-et-limites) :
+Le registre, la signature des images, le tableau de bord, HTTPS dans le cluster, les règles Semgrep propres à DocVault et le DAST à plusieurs utilisateurs, cités ici dans la première version, sont faits ([chapitre 15](#15-améliorations-après-la-version-v1-secure)). Restent, pour répondre aux limites du [chapitre 13](#13-réflexion-critique-et-limites) :
 
-- un registre d'images, des empreintes pour l'image applicative et une signature des images, ce qui permettrait de lever E1 et E2 ;
-- une collecte centrale des journaux et un routage des alertes (par exemple Falcosidekick vers un SIEM) ;
-- HTTPS de bout en bout, pour exercer le drapeau `Secure` du cookie ;
+- le routage des alertes vers quelqu'un (par exemple Falcosidekick vers une messagerie ou un SIEM), et une conservation durable de Loki ;
+- une autorité de certification publique (ACME avec cert-manager) pour un vrai déploiement ;
+- une signature liée à l'identité et au commit (signature sans clé, attestation de provenance SLSA) ;
 - des tests d'intégration sur PostgreSQL, en plus de SQLite ;
-- des règles Semgrep épinglées et des règles propres à DocVault (par exemple pour repérer une route de document qui n'appelle pas `get_readable_document`) ;
-- un scan DAST avec deux utilisateurs, pour tester l'accès entre utilisateurs ;
-- le scan de l'image PostgreSQL ;
+- des jeux de règles Semgrep épinglés ;
+- le scan et la signature de l'image PostgreSQL ;
 - au moins une approbation obligatoire sur `main`, pour séparer l'auteur et le relecteur ;
 - la migration des politiques Kyverno vers le format CEL.
 
