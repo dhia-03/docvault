@@ -207,3 +207,37 @@ def test_new_users_need_a_long_password(login):
     admin = login("admin")
     response = admin.post("/admin/users", data={"username": "carol", "password": "short-pw", "role": "member"})
     assert response.status_code == 422
+
+
+def test_password_checks_are_limited_in_parallel(monkeypatch):
+    # Each Argon2 check takes 64 MiB: a burst of simultaneous sign-ins used to
+    # exhaust the container's memory. Only MAX_CONCURRENT_HASHES run at once.
+    import threading
+    import time
+
+    from app import auth
+
+    running = peak = 0
+    lock = threading.Lock()
+
+    def slow_verify(password_hash, password):
+        nonlocal running, peak
+        with lock:
+            running += 1
+            peak = max(peak, running)
+        time.sleep(0.05)
+        with lock:
+            running -= 1
+        return False
+
+    class SlowHasher:
+        verify = staticmethod(slow_verify)
+
+    monkeypatch.setattr(auth, "hasher", SlowHasher())
+    threads = [threading.Thread(target=auth.verify_password, args=("hash", "guess")) for _ in range(10)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert peak == auth.MAX_CONCURRENT_HASHES

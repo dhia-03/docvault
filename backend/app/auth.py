@@ -1,5 +1,6 @@
 """Password hashing, sessions and role checks."""
 
+import threading
 from collections.abc import Callable
 from functools import cache
 
@@ -22,6 +23,14 @@ MFA_PENDING_COOKIE = "docvault_mfa_pending"
 MFA_PENDING_MAX_AGE_SECONDS = 5 * 60
 
 hasher = PasswordHasher()
+# Each Argon2 hash or check takes 64 MiB of memory (argon2-cffi's default
+# cost) for its duration. Requests run in a pool of up to 40 threads, so a
+# dozen simultaneous sign-ins (any known username, wrong password) used to
+# exceed the container's 512 MiB limit and get the app killed; ZAP's active
+# scan did exactly that. At most this many run at once; the other requests
+# wait their turn, which only slows sign-ins down under such a flood.
+MAX_CONCURRENT_HASHES = 2
+_hash_slots = threading.BoundedSemaphore(MAX_CONCURRENT_HASHES)
 
 
 @cache
@@ -53,12 +62,14 @@ class MfaRequired(Exception):
 
 
 def hash_password(password: str) -> str:
-    return hasher.hash(password)
+    with _hash_slots:
+        return hasher.hash(password)
 
 
 def verify_password(password_hash: str, password: str) -> bool:
     try:
-        return hasher.verify(password_hash, password)
+        with _hash_slots:
+            return hasher.verify(password_hash, password)
     except VerificationError:
         return False
 
