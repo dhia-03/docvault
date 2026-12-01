@@ -13,7 +13,6 @@ DocVault is a web application for storing and sharing confidential documents. It
 | Final report (French) | [docs/rapport/rapport.md](docs/rapport/rapport.md) |
 | Defence slides and talk script (French) | [docs/presentation/DocVault-soutenance.pptx](docs/presentation/DocVault-soutenance.pptx), [texte-oral-soutenance.md](docs/presentation/texte-oral-soutenance.md) |
 | Contribution sheet template (Annexe B) | [docs/rapport/annexe-b-modele.md](docs/rapport/annexe-b-modele.md) |
-| AI usage declaration | [docs/ai-usage.md](docs/ai-usage.md) |
 | Status, tests executed and evidence | [docs/DEVELOPMENT_PROGRESS.md](docs/DEVELOPMENT_PROGRESS.md), [docs/evidence/](docs/evidence/) |
 
 ## Repository layout
@@ -70,4 +69,3 @@ The blocking rules and their justification are in [docs/security-policy.md](docs
 - [F05: revoke, then purge](docs/f05-revoke-then-purge.md)
 - [Runtime detection](docs/runtime-detection.md)
 - [Incident response plan](docs/incident-response-plan.md) and the [drill record](docs/evidence/drills/2026-11-24-p1-p2.md)
-- [AI usage declaration](docs/ai-usage.md)
