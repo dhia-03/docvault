@@ -11,4 +11,4 @@ itsdangerous
 pyotp
 # F06 fix: no known vulnerability in 6.0.3 (OSV, 2026-11-23). The code also
 # uses safe_load, which cannot build Python objects whatever the version.
-pyyaml==6.0.3
+pyyaml==6.0.4
